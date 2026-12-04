@@ -11,9 +11,15 @@ Key actions use:
 
 Do not use dial handlers for key-only actions.
 
-For tap and hold on one key, define the threshold and whether the effect occurs at the threshold or on release. Track each press by action instance. Measure elapsed time with a monotonic clock and ignore duplicate downs and orphan releases. On disappearance, cancel the timer and discard the gesture for that action ID. Render the current state when it next appears. Test both sides of the threshold, two placements pressed together, and navigation away mid-gesture. Returning to the page should leave the next press usable.
+For tap and hold on one key, define the threshold and whether the effect occurs at the threshold or on release. Track each press by action instance. Measure elapsed time with a monotonic clock and ignore duplicate downs and orphan releases. On disappearance, cancel the timer and discard the gesture for that action ID. Render the current state when it next appears. Use the duration shown to the user as the test boundary. For a one-second hold, verify that an 800 ms press triggers only the tap and a 1.1 s press triggers only the hold. If the maker cannot hold a key, walk through the entire task with single presses, including correction and early reset. For occasional corrections, offer an inspector control. If the maker cannot leave the task to open the inspector, offer a separate key and make its target clear. Also test two placements pressed together and navigation away mid-gesture. Returning to the page should leave the next press usable.
 
 When tap and hold have mutually exclusive effects, record the down timestamp and defer the tap until release confirms a short press. If a timer fires the hold at the threshold, mark the gesture handled so release cannot also fire a tap. Use the recorded down timestamp when a confirmed tap needs precise timing. Check every settings write or external effect during the gesture. A hold should commit only its own effect. Disappearing before either gesture qualifies should leave the original state intact.
+
+## Countdowns across page changes
+
+Decide whether time should keep running while the key is hidden or the app is closed. For a countdown that continues, save a wall-clock deadline in the placement’s settings on start or resume. On pause, save the remaining duration instead. Derive the display from the saved state on each appearance and stop repainting hidden keys. A system clock change can shift a wall-clock countdown. Avoid saving settings on each tick.
+
+Test two placements together. Pause one, hide the running one and restart the plugin after its deadline. The paused value should stay fixed and the expired key should show time is up. Make the next press predictable. Displaying expiry after restart does not guarantee an alarm while the plugin is stopped.
 
 ## Visual methods
 
@@ -29,7 +35,15 @@ Consult installed SDK types for exact options/signatures.
 
 ## Images
 
-`setImage` accepts a plugin-local path, data URL, or SVG string. When using `ImageOptions`, keys can target hardware/software and a specific state.
+Compare the interaction with a built-in action or official sample. Show two similarly named placements side by side at actual size. Preserve the distinguishing part of each label (such as a track number), or offer a short display name with a preview. When gestures are configurable, keep static tooltips accurate across modes and show the current mapping in the inspector.
+
+Use a plugin-local image path or a data URL with `setImage`. For generated SVG, encode the complete UTF-8 document in the plugin backend:
+
+```ts
+await key.setImage("data:image/svg+xml;base64," + Buffer.from(svg, "utf8").toString("base64"));
+```
+
+Raw SVG markup can render in a browser preview while the live key keeps its manifest image. In a simulated host, assert that the outgoing `setImage` payload for this example starts with `data:image/svg+xml;base64,`. Decode the suffix as UTF-8 and check the expected label or state, including accents. Do not wrap raw markup in the simulator. Then check the key before and after a state change in Stream Deck. Escape user text before interpolating it into SVG. With `ImageOptions`, keys can target hardware/software and a specific state.
 
 User-customized titles/images have higher display precedence than values set by the plugin. Runtime values then take precedence over manifest defaults.
 

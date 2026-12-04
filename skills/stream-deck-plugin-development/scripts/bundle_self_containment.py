@@ -10,6 +10,7 @@ import posixpath
 import re
 import stat
 import sys
+import unicodedata
 import urllib.parse
 from collections import deque
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ MAX_TEXT_BYTES = 8 * 1024 * 1024
 MAX_TOTAL_TEXT_BYTES = 32 * 1024 * 1024
 MAX_RESOURCES = 512
 _READ_BITS = stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH
+_ASCII_SPACE = " \t\n\f\r"
 _DRIVE_PATH = re.compile(r"^[A-Za-z]:[/\\]")
 _IDENTIFIER_START = re.compile(r"[A-Za-z_$]")
 _IDENTIFIER_PART = re.compile(r"[A-Za-z0-9_$]")
@@ -114,7 +116,9 @@ class _HTMLResources(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         name = tag.lower()
-        values = {key.lower(): value for key, value in attrs if value is not None}
+        values: dict[str, str] = {}
+        for key, value in attrs:
+            values.setdefault(key.lower(), value or "")
         line, column = self.getpos()
         column += 1
         if style := values.get("style"):
@@ -407,7 +411,7 @@ class _Inspector:
         if reference.resource_kind == "html-base":
             self._reference_finding("UNSUPPORTED_BASE_HREF", reference)
             return None
-        raw = reference.reference.strip()
+        raw = reference.reference.strip(_ASCII_SPACE)
         if not raw:
             self._reference_finding("MALFORMED_REFERENCE", reference)
             return None
@@ -504,6 +508,13 @@ class _Inspector:
                 else:
                     self._reference_finding("MISSING_RESOURCE", reference)
                 return None
+            key = unicodedata.normalize("NFC", part).casefold()
+            if any(
+                entry.name != part and unicodedata.normalize("NFC", entry.name).casefold() == key
+                for entry in entries
+            ):
+                self._reference_finding("AMBIGUOUS_RESOURCE", reference)
+                return None
             if exact.is_symlink():
                 self._reference_finding("SYMLINK_RESOURCE", reference)
                 return None
@@ -599,16 +610,15 @@ def _safe_reference(reference: str, code: str) -> str:
 
 def _srcset_urls(value: str) -> tuple[str, ...]:
     urls: list[str] = []
-    whitespace = " \t\n\f\r"
     index = 0
     length = len(value)
     while index < length:
-        while index < length and value[index] in whitespace + ",":
+        while index < length and value[index] in _ASCII_SPACE + ",":
             index += 1
         if index >= length:
             break
         start = index
-        while index < length and value[index] not in whitespace:
+        while index < length and value[index] not in _ASCII_SPACE:
             index += 1
         token = value[start:index]
         urls.append(token.rstrip(","))
@@ -722,8 +732,8 @@ def _css_url_value(text: str, index: int) -> tuple[str, int]:
     else:
         start = index
         while index < len(text) and text[index] != ")":
-            index += 1
-        value = text[start:index].strip()
+            index += 2 if text[index] == "\\" else 1
+        value = _decode_css_escapes(text[start:index].strip(_ASCII_SPACE))
     while index < len(text) and text[index] != ")":
         index += 1
     return value, min(len(text), index + 1)
@@ -731,7 +741,7 @@ def _css_url_value(text: str, index: int) -> tuple[str, int]:
 
 def _skip_css_space(text: str, index: int) -> int:
     while index < len(text):
-        if text[index].isspace():
+        if text[index] in _ASCII_SPACE:
             index += 1
             continue
         if text.startswith("/*", index):
@@ -747,14 +757,17 @@ def _css_string(text: str, index: int) -> tuple[str, int]:
     raw = text[index + 1:end - 1]
     if "\\" not in raw:
         return value, end
+    return _decode_css_escapes(raw), end
 
+
+def _decode_css_escapes(raw: str) -> str:
     def decode(match: re.Match[str]) -> str:
         if match[1] is None:
             return match[3] or ""
         point = int(match[1], 16)
         return chr(point) if 0 < point <= 0x10FFFF and not 0xD800 <= point <= 0xDFFF else "\uFFFD"
 
-    return _CSS_ESCAPE.sub(decode, raw), end
+    return _CSS_ESCAPE.sub(decode, raw)
 
 
 def _scan_javascript(
@@ -774,7 +787,7 @@ def _scan_javascript(
         line, column = _position(text, token.index, base_line, base_column)
         if token.value == "import" and index + 1 < len(tokens):
             following = tokens[index + 1]
-            if following.value == ".":
+            if following.kind == "punctuation" and following.value == ".":
                 continue
             if following.value == "(":
                 if (
@@ -838,11 +851,7 @@ def _module_edge(
 ) -> None:
     lowered = value.lower()
     is_path = (
-        value.startswith(".")
-        or value.startswith("/")
-        or value.startswith("\\")
-        or value.startswith("~")
-        or value.startswith("//")
+        value.startswith(("./", "../", "/", "\\", "~"))
         or lowered.startswith("data:")
         or bool(_DRIVE_PATH.match(value))
         or bool(urllib.parse.urlsplit(value).scheme)

@@ -41,6 +41,52 @@ class EntryPointTests(unittest.TestCase):
                                 capture_output=True, text=True, check=True)
         return json.loads(result.stdout)
 
+    def run_checkout(self, *args):
+        return subprocess.run([sys.executable, str(INSPECTOR), "--project", str(self.bundle.parent), *args],
+                              capture_output=True, text=True)
+
+    def test_choose_bundle_in_checkout_with_web_manifest(self):
+        other = self.bundle.parent / "com.example.other.sdPlugin"
+        other.mkdir()
+        for bundle in (self.bundle, other):
+            (bundle / "manifest.json").write_text(json.dumps({"UUID": bundle.stem}), encoding="utf-8")
+        (self.bundle.parent / "manifest.json").write_text('{"name":"Web app"}', encoding="utf-8")
+        ambiguous = self.run_checkout()
+        self.assertEqual(ambiguous.returncode, 2)
+        for bundle in (self.bundle, other):
+            path = bundle.name + "/manifest.json"
+            self.assertIn(path, ambiguous.stderr)
+            selected = self.run_checkout("--manifest", path)
+            self.assertEqual(selected.returncode, 0, selected.stderr)
+            self.assertEqual(json.loads(selected.stdout)["manifest"]["plugin_uuid"], bundle.stem)
+        wrong = self.run_checkout("--manifest", "manifest.json")
+        self.assertEqual(wrong.returncode, 2)
+        self.assertIn("*.sdPlugin/manifest.json", wrong.stderr)
+        template = self.bundle.parent / "template.json"
+        template.write_text('{"UUID":"com.example.template","Actions":[]}', encoding="utf-8")
+        selected = self.run_checkout("--manifest", template.name)
+        self.assertEqual(selected.returncode, 0, selected.stderr)
+        self.assertEqual(json.loads(selected.stdout)["manifest"]["plugin_uuid"], "com.example.template")
+
+    def test_broken_manifest_identifies_file_and_problem(self):
+        for data, problem in [
+            (b'\xff', "utf-8"),
+            (b'{"Actions":null}', "Actions"),
+            (b'{"OS":{}}', "OS"),
+            (b'{"Actions":[false]}', "Actions[0]"),
+            (b'{"OS":["windows"]}', "OS[0]"),
+            (b'{"Actions":[{"Controllers":"Encoder"}]}', "Actions[0].Controllers"),
+            (b'{"Actions":[{"Controllers":[1]}]}', "Actions[0].Controllers[0]"),
+        ]:
+            with self.subTest(data=data):
+                (self.bundle / "manifest.json").write_bytes(data)
+                result = self.run_checkout()
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("manifest.json", result.stderr)
+                self.assertIn(problem, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
     def test_shared_and_platform_files(self):
         for overrides, expected in [
             ({}, {}),
@@ -68,3 +114,19 @@ class EntryPointTests(unittest.TestCase):
                       report["findings"])
         self.assertIn({"code": "outside-bundle-path", "state": "CONFLICT", "subject": "manifest.CodePathMac"},
                       report["findings"])
+
+    def test_windows_minimum_uses_nt_version(self):
+        for minimum in ("11", "11.0", "10", "10.0.22000"):
+            with self.subTest(minimum=minimum):
+                report = self.inspect(OS=[
+                    {"Platform": "mac", "MinimumVersion": "11.0"},
+                    {"Platform": "windows", "MinimumVersion": minimum},
+                ])
+                risks = [f for f in report["findings"] if f["code"] == "windows-11-os-floor"]
+                if minimum in ("10", "10.0.22000"):
+                    self.assertFalse(risks)
+                    continue
+                self.assertEqual(len(risks), 1)
+                self.assertEqual(risks[0]["state"], "UNVERIFIED")
+                self.assertEqual(risks[0]["declared_minimum"], minimum)
+                self.assertIn("NT 10.0", risks[0]["message"])

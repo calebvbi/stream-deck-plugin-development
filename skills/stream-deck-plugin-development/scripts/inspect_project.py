@@ -32,7 +32,7 @@ NODE_MACOS_MINIMUM = {"24": "13.5", "26": "13.5"}
 def load_json(path: pathlib.Path) -> dict[str, Any]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ValueError(f"Cannot read JSON object {path}: {error}") from error
     if not isinstance(value, dict):
         raise ValueError(f"Expected a JSON object: {path}")
@@ -225,6 +225,9 @@ def inspect_project(
     manifest_path = discover_manifest(project, manifest_value)
     manifest = load_json(manifest_path)
     bundle = manifest_path.parent
+    if manifest_value and (manifest_path.name != "manifest.json" or not bundle.name.endswith(".sdPlugin")):
+        if "UUID" not in manifest or "Actions" not in manifest:
+            raise ValueError(f"{manifest_path}: select *.sdPlugin/manifest.json or a template with UUID and Actions")
     package_path = find_package(project, manifest_path)
     package = load_json(package_path) if package_path else {}
     package_root = package_path.parent if package_path else project
@@ -261,12 +264,20 @@ def inspect_project(
     root_pi = manifest.get("PropertyInspectorPath")
     actions = []
     controller_surfaces: set[str] = set()
-    for index, raw_action in enumerate(manifest.get("Actions", [])):
+    raw_actions = manifest.get("Actions", [])
+    if not isinstance(raw_actions, list):
+        raise ValueError(f"{manifest_path}: Actions must be an array")
+    for index, raw_action in enumerate(raw_actions):
         if not isinstance(raw_action, dict):
-            continue
+            raise ValueError(f"{manifest_path}: Actions[{index}] must be an object")
         action_uuid = str(raw_action.get("UUID", ""))
-        raw_controllers = raw_action.get("Controllers") or ["Keypad"]
-        controllers = [str(value) for value in raw_controllers if isinstance(value, str)]
+        controllers = raw_action.get("Controllers", [])
+        if not isinstance(controllers, list):
+            raise ValueError(f"{manifest_path}: Actions[{index}].Controllers must be an array")
+        for position, controller in enumerate(controllers):
+            if not isinstance(controller, str):
+                raise ValueError(f"{manifest_path}: Actions[{index}].Controllers[{position}] must be a string")
+        controllers = controllers or ["Keypad"]
         controllers = sorted(dict.fromkeys(controllers), key=lambda value: (CONTROLLER_ORDER.get(value, 99), value))
         controller_surfaces.update(controllers)
         pi_value = raw_action.get("PropertyInspectorPath", root_pi)
@@ -320,17 +331,33 @@ def inspect_project(
     required_macos = NODE_MACOS_MINIMUM.get(str(node_major))
     mac_entry = manifest.get("CodePathMac", manifest.get("CodePath"))
     uses_mac_node = isinstance(mac_entry, str) and mac_entry.lower().endswith((".js", ".mjs", ".cjs"))
-    for value in manifest.get("OS", []):
+    platforms = manifest.get("OS", [])
+    if not isinstance(platforms, list):
+        raise ValueError(f"{manifest_path}: OS must be an array")
+    for index, value in enumerate(platforms):
         if isinstance(value, dict):
+            declared = value.get("MinimumVersion")
+            minimum = version_tuple(declared)
             os_values.append(
                 {
                     "platform": value.get("Platform"),
-                    "minimum_version": value.get("MinimumVersion"),
+                    "minimum_version": declared,
                 }
             )
+            if value.get("Platform") == "windows" and minimum and minimum[0] == 11:
+                findings.append({
+                    "code": "windows-11-os-floor",
+                    "state": "UNVERIFIED",
+                    "subject": "Windows OS.MinimumVersion",
+                    "declared_minimum": declared,
+                    "message": (
+                        'Windows 11 reports NT 10.0. A minimum of "11" can prevent the plugin from loading. '
+                        'Use the template minimum of "10" only if the plugin supports Windows 10. '
+                        "If a newer build is required, preserve that requirement and verify installation "
+                        "on supported and excluded builds."
+                    ),
+                })
             if value.get("Platform") == "mac" and uses_mac_node and required_macos:
-                declared = value.get("MinimumVersion")
-                minimum = version_tuple(declared)
                 if minimum and minimum < version_tuple(required_macos):
                     findings.append({
                         "code": "node-macos-floor",
@@ -339,6 +366,8 @@ def inspect_project(
                         "declared_minimum": declared,
                         "required_minimum": required_macos,
                     })
+        else:
+            raise ValueError(f"{manifest_path}: OS[{index}] must be an object")
     os_values.sort(key=lambda value: str(value.get("platform", "")))
     if not package_path:
         findings.append({"code": "missing-package", "state": "UNVERIFIED", "subject": "package.json"})

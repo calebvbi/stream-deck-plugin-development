@@ -4,28 +4,35 @@
 
 ![A graphite sketch becomes a glossy Stream Deck key with a softly lit blue play icon.](docs/images/cover.webp)
 
-An independent Agent Skill for creating, maintaining, testing, troubleshooting, and packaging Elgato Stream Deck plugins built with the official Node.js SDK.
+**Describe what you want one press to do.** Use this independent Agent Skill to build a Stream Deck plugin with the official Node.js SDK, fix an existing plugin or prepare one for distribution.
 
-The skill routes an AI agent to focused guidance for manifests, actions, keys, dials, Neo, Property Inspectors, settings, profiles, animation, troubleshooting, package validation, and evidence-based QA. It preserves an existing plugin's compatibility floor unless a requested change requires otherwise.
+Install the skill in your AI agent, then [try two presses](#use). The agent builds the plugin you install in Stream Deck. You can [read the instructions your agent follows](skills/stream-deck-plugin-development/SKILL.md).
 
 ## Install
 
-To use the latest changes merged into `main`, run the [`skills`](https://skills.sh/) CLI from your plugin project. This branch can change between installs.
+**Updating an existing copy?** Back up edits and extra files inside your installed `stream-deck-plugin-development` folder. Reinstalling can replace the entire folder.
+
+For your first plugin, open an empty folder in your agent-enabled editor. For a repair, open the existing project. With Node.js, npm, Git and internet access, run the [`skills`](https://skills.sh/) CLI in that folder’s terminal. This installs from `main`, which can change between installs.
 
 ```bash
 npx --yes skills@1.5.23 add https://github.com/calebvbi/stream-deck-plugin-development/tree/main --skill stream-deck-plugin-development
 ```
 
-For a reproducible project install, use the tagged release candidate below. It excludes changes merged after the tag.
+Select your agent and the project install option. Confirm the installer reports “Installation complete”, then open the project in your agent.
+
+<details>
+<summary>Tagged, global and local installs</summary>
+
+For a reproducible project install, use the tagged release below. It stays at `v0.1.0` even when `main` changes. If a walkthrough names a specific version, use that version.
 
 ```bash
-npx --yes skills@1.5.23 add https://github.com/calebvbi/stream-deck-plugin-development/tree/v0.1.0-rc.4 --skill stream-deck-plugin-development
+npx --yes skills@1.5.23 add https://github.com/calebvbi/stream-deck-plugin-development/tree/v0.1.0 --skill stream-deck-plugin-development
 ```
 
-To install the tagged version globally for selected agents, use the following command. Replace `/tree/v0.1.0-rc.4` with `/tree/main` for the latest merged changes.
+To install the tagged version globally for selected agents, use the following command. Replace `/tree/v0.1.0` with `/tree/main` for the latest merged changes.
 
 ```bash
-npx --yes skills@1.5.23 add https://github.com/calebvbi/stream-deck-plugin-development/tree/v0.1.0-rc.4 --skill stream-deck-plugin-development --agent claude-code cursor codex grok --global
+npx --yes skills@1.5.23 add https://github.com/calebvbi/stream-deck-plugin-development/tree/v0.1.0 --skill stream-deck-plugin-development --agent claude-code cursor codex grok --global
 ```
 
 For an unattended global install, review the source and agent list, then append `--yes` after `--global` to accept the installer's defaults. The first `--yes` applies only to `npx`. Confirm the installer reports “Installation complete” before using the skill.
@@ -38,20 +45,28 @@ npx --yes skills@1.5.23 add ../stream-deck-plugin-development --skill stream-dec
 
 You can also copy `skills/stream-deck-plugin-development` into an Agent Skills directory supported by your agent.
 
+</details>
+
 ## Use
 
 ![A Stream Deck key displays one and then two as it counts presses.](docs/images/use.webp)
 
-Ask your agent to use `stream-deck-plugin-development`, or make an ordinary Stream Deck request such as:
+For this first build, use Node.js 24 with npm and the Stream Deck desktop app. Paste this request into your agent’s chat.
 
-- Create a Stream Deck plugin with a key action, dial action, and Property Inspector.
-- Diagnose why this existing plugin does not load.
-- Add bounded animation that stops cleanly when an action disappears.
-- Validate and package this plugin for distribution.
+```text
+Use stream-deck-plugin-development to build a private, offline tally key.
+Start at zero and add one per press. Each key should keep its own count.
+Make the number large, high-contrast and easy to read at a glance.
+Give me the installer and show me how to try it.
+```
 
-The agent should inspect the target project before making compatibility decisions, load only the references relevant to the task, and keep source, package, installed-runtime, simulated-input, and physical-hardware evidence separate.
+Open the resulting `.streamDeckPlugin` in Stream Deck. Drag the action onto two empty keys on your device or Virtual Stream Deck, if available. Press the first twice. It should show **1**, then **2**. The second should still show **0**.
 
-For a first plugin, try “Create a key that counts presses and displays the count.” The agent can use the official CLI scaffold and its bundled SDK docs. Press the key twice in Stream Deck and check that the display advances twice. When the behavior is verified, ask the agent to validate and pack the installer.
+### Make it yours
+
+- **Build** — “During a recording I need to mark good takes. Save each press with its time in a local file. Show me if the save fails.”
+- **Repair** — “My plugin loads, but turning the dial does nothing. Reproduce it and fix it without changing my saved actions or minimum supported version.”
+- **Share or sell** — “Turn my private plugin into a download. Keep my existing keys working and help a new user set it up without me.” See the [product guide](skills/stream-deck-plugin-development/references/maker-launch.md).
 
 ## Requirements
 
@@ -90,7 +105,7 @@ The publication validator checks the repository allowlist, skill frontmatter, to
 
 - Clean explicit and organic discovery has been tested in Codex and Claude Code.
 - In Grok Build CLI 2.0.9, run `grok inspect --json` from your plugin project. Under `skills`, look for `stream-deck-plugin-development`, its source path, and `userInvocable: true`.
-- In the Windows editor distributed as Cursor 3.33.10 (displayed as Grok Build), open **Customize**, then search for `stream-deck-plugin-development` under **Skills**. In a blank project, the editor used the skill to build and package a two-key cue timer. We installed it on Windows and verified that each timer started and stopped independently on Virtual Stream Deck. The standalone CLI check covers skill discovery.
+- In the Windows editor distributed as Cursor 3.33.10 (displayed as Grok Build), open **Customize**, then search for `stream-deck-plugin-development` under **Skills**. In a blank project, the editor used the skill to build and package a plugin. After installation on Windows, its two keys worked independently on Virtual Stream Deck. The standalone CLI check covers skill discovery.
 - Static and package checks do not prove installed Stream Deck behavior or physical-device behavior. Require causal runtime evidence when the task depends on it.
 - Version-sensitive platform guidance should be rechecked against the official sources routed by the skill before a release.
 

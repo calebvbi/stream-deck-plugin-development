@@ -58,7 +58,11 @@ CI, and publication as separate evidence layers.
    Check that `candidate.installation_check` is `matched` before collecting release evidence.
    The helper compares the source manifest with the packaged manifest, allowing the CLI’s
    formatting and removal of `Nodejs.Debug`. It then checks the installed UUID and compares
-   every packaged file with its installed copy. Extra installed files fail the check, with
+   every packaged file with its installed copy. Non-manifest files must also match the
+   built bundle beside the source manifest. Keep that build through validation. This
+   comparison permits files excluded by the packer and cannot prove which source
+   produced the build. Rebuild from the locked revision before packing. On a mismatch,
+   repack, reinstall and start a fresh matrix. Extra installed files fail the check, with
    one allowance for runtime log files directly under `logs/` (`*.log`). If the check
    reports an error, correct the installation and initialize a fresh matrix.
 
@@ -99,9 +103,11 @@ CI, and publication as separate evidence layers.
    can still press a configured action and record its effect on the target and the
    displayed feedback. Leave restart recovery and its timestamp open until observed.
    Set `candidate.runtime_restart_timestamp` to the timezone-qualified ISO 8601 time of
-   that restart. Strict release validation also requires the full Git commit captured at
-   initialization; when the source manifest is still in a Git checkout, the helper binds
-   it to that checkout's current `HEAD`.
+   that restart. For release, initialize from a clean Git checkout and keep it available.
+   Validation compares the recorded commit with its current `HEAD`. If Git could not read
+   the working tree at initialization, `git_dirty_at_init` is `null`. Fix the reported
+   problem with `git status`, then start a fresh matrix. Write each gate observation as
+   text and attach the supporting files separately.
 2. Open the real app or service controlled by the plugin and select one disposable,
    exact target session or object. Record its identity.
 3. Use a simulated deck when it can provide causal Keypad coverage. Keep Encoder,
@@ -172,7 +178,10 @@ transport or renderer consumers, and the full required release gate.
    release gate has a final evidence-backed state and the original source manifest,
    package, and installed files remain available at their locked paths. Release
    validation rehashes those inputs, verifies source-to-package manifest semantics and
-   package-to-install bytes, and refuses uninspectable artifacts. It also rejects
+   package-to-install bytes, and refuses uninspectable artifacts. The default
+   entry point, declared platform overrides and inspector pages must be non-empty
+   files in the archive. Matching files alone cannot prove startup or build freshness.
+   It also rejects
    `APP_BLOCKED` rows and `NOT_RUN`, `FAIL`, or `BLOCKED` release gates.
 
    Both `package` and `installed_runtime` require `PASS` for release. If the
