@@ -16,6 +16,11 @@ class InspectorResourceTests(unittest.TestCase):
         self.root = Path(directory.name)
         (self.root / "manifest.json").write_text('{"PropertyInspectorPath":"inspector.html"}', encoding="utf-8")
 
+    def test_duplicate_attributes_use_the_first_value_like_the_browser(self):
+        (self.root / "ok.js").write_text("void 0;", encoding="utf-8")
+        self.check('<script src="missing.js" SRC="ok.js"></script>', 1)
+        self.check('<script src="ok.js" SRC="missing.js"></script>', 0)
+
     def check(self, html, expected_exit):
         (self.root / "inspector.html").write_text(html, encoding="utf-8")
         result = subprocess.run([sys.executable, str(CHECKER), str(self.root)], capture_output=True, text=True)
@@ -116,3 +121,48 @@ class InspectorResourceTests(unittest.TestCase):
         srcset = "meter,blue.png 2x"
         (self.root / "meter,blue.png").write_bytes(b"image")
         self.assertIn("meter,blue.png", self.check(f'<img srcset="{srcset}">', 0)["inspected_resources"])
+
+    def test_ambiguous_asset_directories(self):
+        for name, alias in (("Icons", "icons"), ("caf\u00e9", "cafe\u0301")):
+            with self.subTest(name=name):
+                folder = self.root / name
+                folder.mkdir()
+                (folder / "meter.png").write_bytes(b"image")
+                html = f'<img src="{name}/meter.png">'
+                self.check(html, 0)
+                if (self.root / alias).exists():
+                    # This filesystem aliases the two spellings. Require the stored spelling.
+                    self.check(f'<img src="{alias}/meter.png">', 1)
+                    continue
+                (self.root / alias).mkdir()
+                (self.root / alias / "meter.png").write_bytes(b"other image")
+                report = self.check(html, 1)
+                self.assertEqual([f["code"] for f in report["findings"]], ["AMBIGUOUS_RESOURCE"])
+
+    def test_nonbreaking_space_is_part_of_the_image_filename(self):
+        (self.root / "meter.png").write_bytes(b"image")
+        html = ('<img srcset="meter.png 1x, &nbsp;meter.png 2x">'
+                '<div style="background-image:url(&nbsp;meter.png)"></div>')
+        report = self.check(html, 1)
+        self.assertEqual([f["reference"] for f in report["findings"]], ["\u00a0meter.png"] * 2)
+        (self.root / "\u00a0meter.png").write_bytes(b"image")
+        self.check(html, 0)
+
+    def test_unquoted_css_import_escapes_and_nested_dependency(self):
+        themes = self.root / "themes"
+        themes.mkdir()
+        (themes / "paper).css").write_text('@import "accent.css";', encoding="utf-8")
+        html = r'<style>@import url(themes/p\61 per\).css);</style>'
+        result = self.check(html, 1)
+        self.assertEqual([(f["code"], f["source"], f["reference"]) for f in result["findings"]],
+                         [("MISSING_RESOURCE", "themes/paper).css", "accent.css")])
+        (themes / "accent.css").write_text("body { color: red }", encoding="utf-8")
+        self.assertIn("themes/accent.css", self.check(html, 0)["inspected_resources"])
+
+    def test_dot_prefixed_module_requires_relative_prefix(self):
+        (self.root / ".view.js").write_text("export {};", encoding="utf-8")
+        for specifier in (".view.js", "."):
+            with self.subTest(specifier=specifier):
+                result = self.check(f'<script type="module">import "{specifier}"</script>', 1)
+                self.assertEqual([f["code"] for f in result["findings"]], ["BARE_MODULE_SPECIFIER"])
+        self.check('<script type="module">import "./.view.js"</script>', 0)

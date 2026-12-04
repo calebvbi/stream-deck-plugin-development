@@ -71,14 +71,15 @@ def installation_error(
     source: dict[str, Any], source_path: pathlib.Path,
     package: pathlib.Path | None, installed: pathlib.Path | None,
 ) -> str | None:
-    """Compare the source manifest and installed files with the exact CLI package."""
+    """Compare built and installed files with the exact CLI package."""
     if not package or not installed or installed.name != "manifest.json":
         return "release identity requires --package and --installed-manifest"
     uuid = source.get("UUID")
     if not isinstance(uuid, str) or not uuid:
         return "candidate manifest requires a plugin UUID"
     root = installed.parent.resolve()
-    if source_path.resolve().parent == root:
+    built_root = source_path.resolve().parent
+    if built_root == root:
         return "source and installed manifests refer to the same bundle directory; install the package separately"
     prefix = f"{uuid}.sdPlugin/"
     try:
@@ -93,7 +94,7 @@ def installation_error(
                 expected["Nodejs"] = {k: v for k, v in source["Nodejs"].items() if k != "Debug"}
             if packed != source and packed != expected:
                 return "candidate manifest differs from the packaged manifest"
-            seen = set()
+            sizes = {}
             for member in archive.infolist():
                 if member.is_dir():
                     continue
@@ -103,21 +104,44 @@ def installation_error(
                     or ".." in relative.parts
                     or relative.is_absolute()
                     or "\\" in member.filename
-                    or relative in seen
+                    or relative in sizes
                 ):
                     return f"invalid or duplicate package entry: {member.filename}"
-                seen.add(relative)
+                sizes[relative] = member.file_size
                 target = (root / relative).resolve()
                 if not target.is_relative_to(root):
                     return f"installed file resolves outside the bundle: {relative}"
                 with archive.open(member) as handle:
-                    if sha256_stream(handle) != sha256_file(target):
-                        return f"installed file differs from the candidate package: {relative}"
+                    digest = sha256_stream(handle)
+                if digest != sha256_file(target):
+                    return f"installed file differs from the candidate package: {relative}"
+                if relative.as_posix() != "manifest.json":
+                    built = (built_root / relative).resolve()
+                    if not built.is_relative_to(built_root):
+                        return f"built file resolves outside the bundle: {relative}"
+                    if not built.is_file() or sha256_file(built) != digest:
+                        return f"built file differs from the candidate package: {relative}"
+            paths = [("CodePath", packed.get("CodePath"))]
+            for field in ("CodePathWin", "CodePathMac", "PropertyInspectorPath"):
+                if field in packed:
+                    paths.append((field, packed[field]))
+            for action in packed.get("Actions", []):
+                if isinstance(action, dict) and "PropertyInspectorPath" in action:
+                    paths.append(("PropertyInspectorPath", action["PropertyInspectorPath"]))
+            platforms = packed.get("OS")
+            windows_only = isinstance(platforms, list) and bool(platforms) and all(
+                isinstance(platform, dict) and platform.get("Platform") == "windows" for platform in platforms
+            )
+            for field, path in paths:
+                if isinstance(path, str) and (field == "CodePathWin" or (windows_only and field != "CodePathMac")):
+                    path = path.replace("\\", "/")
+                if not isinstance(path, str) or not sizes.get(pathlib.PurePosixPath(path)):
+                    return f"{field} must reference a non-empty packaged file: {path!r}"
             for entry in root.rglob("*"):
                 if entry.is_dir() and not entry.is_symlink():
                     continue
                 relative = pathlib.PurePosixPath(entry.relative_to(root).as_posix())
-                if relative in seen or (relative.parent.as_posix() == "logs" and relative.suffix == ".log"):
+                if relative in sizes or (relative.parent.as_posix() == "logs" and relative.suffix == ".log"):
                     continue
                 return f"installed file is absent from the candidate package: {relative}"
     except (KeyError, OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
@@ -164,17 +188,21 @@ def write_output(path: pathlib.Path, content: str, force: bool = False) -> None:
         handle.write(content)
 
 
-def git_value(cwd: pathlib.Path, *args: str) -> str:
+def has_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def git_value(cwd: pathlib.Path, *args: str) -> str | None:
     try:
         result = subprocess.run(
             ["git", "-C", str(cwd), *args],
             check=True,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
         )
         return result.stdout.strip()
-    except (FileNotFoundError, subprocess.CalledProcessError):
-        return ""
+    except (OSError, UnicodeError, subprocess.CalledProcessError):
+        return None
 
 
 def timestamp_value(value: Any) -> dt.datetime | None:
@@ -228,6 +256,7 @@ def release_commit_errors(
 
     actual_root_value = git_value(manifest_path.parent, "rev-parse", "--show-toplevel")
     if not actual_root_value:
+        errors.append("cannot verify the recorded Git checkout. Restore the checkout and check git status")
         return errors
     actual_root = pathlib.Path(actual_root_value).resolve()
     recorded_root_value = str(candidate.get("repo_root", "")).strip()
@@ -241,19 +270,21 @@ def release_commit_errors(
         if recorded_root != actual_root:
             errors.append("candidate repo_root differs from the manifest's Git repository")
     actual_head = git_value(actual_root, "rev-parse", "HEAD")
-    if actual_head and COMMIT_PATTERN.fullmatch(sha) and actual_head.lower() != sha.lower():
+    if not actual_head:
+        errors.append("cannot read the manifest repository HEAD")
+    elif COMMIT_PATTERN.fullmatch(sha) and actual_head.lower() != sha.lower():
         errors.append("candidate git_sha differs from the manifest repository HEAD")
     return errors
 
 
-def repo_identity(manifest: pathlib.Path) -> tuple[str, str, bool]:
+def repo_identity(manifest: pathlib.Path) -> tuple[str, str, bool | None]:
     repo_root = git_value(manifest.parent, "rev-parse", "--show-toplevel")
     if not repo_root:
-        return "", "", False
+        return "", "", None
     root = pathlib.Path(repo_root)
     sha = git_value(root, "rev-parse", "HEAD")
-    dirty = bool(git_value(root, "status", "--porcelain"))
-    return str(root), sha, dirty
+    status = git_value(root, "status", "--porcelain")
+    return str(root), sha or "", None if status is None else bool(status)
 
 
 def manifest_inventory(
@@ -451,9 +482,11 @@ def validate_matrix(
             "runtime_restart_timestamp": candidate.get("runtime_restart_timestamp"),
         }
         for key, value in required_identity.items():
-            if not str(value or "").strip():
+            if not has_text(value):
                 errors.append(f"candidate identity requires {key}")
-        if candidate.get("git_dirty_at_init"):
+        if not isinstance(candidate.get("git_dirty_at_init"), bool):
+            errors.append("clean worktree was not confirmed at init. Check git status and initialize a fresh matrix")
+        elif candidate["git_dirty_at_init"]:
             errors.append("candidate was initialized from a dirty worktree; SHA is not sufficient identity")
         source_version = str(candidate.get("plugin_version", ""))
         installed_version = str(candidate.get("installed_plugin_version", ""))
@@ -524,16 +557,16 @@ def validate_matrix(
                     errors.append(f"{label}: trigger_timestamp predates the runtime restart")
             evidence = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
             errors.extend(artifact_errors(evidence.get("artifacts"), matrix_path, label))
-        if verdict == "APP_BLOCKED" and not str(row.get("blocker", "")).strip():
+        if verdict == "APP_BLOCKED" and not has_text(row.get("blocker")):
             errors.append(f"{label}: APP_BLOCKED requires a concrete blocker")
         if require_release and verdict == "APP_BLOCKED":
             errors.append(f"{label}: APP_BLOCKED cannot certify a release")
         if verdict in {"FAIL", "BLOCKED"} and not (
-            str(row.get("blocker", "")).strip() or evidence_text(row, "notes")
+            has_text(row.get("blocker")) or evidence_text(row, "notes")
         ):
             errors.append(f"{label}: {verdict} requires blocker or evidence.notes")
         if verdict == "NOT_APPLICABLE" and not (
-            str(row.get("expected_behavior", "")).strip() and evidence_text(row, "notes")
+            has_text(row.get("expected_behavior")) and evidence_text(row, "notes")
         ):
             errors.append(f"{label}: NOT_APPLICABLE requires disposition and source/spec notes")
         if require_complete and verdict in {"NOT_RUN", "FAIL", "BLOCKED"}:
@@ -556,7 +589,7 @@ def validate_matrix(
             state = str(gate.get("state", ""))
             if state not in GATE_STATES:
                 errors.append(f"release gate {name} has invalid state {state!r}")
-            if state != "NOT_RUN" and not str(gate.get("evidence", "")).strip():
+            if state != "NOT_RUN" and not has_text(gate.get("evidence")):
                 errors.append(f"release gate {name} requires evidence")
             if require_release and state in {"NOT_RUN", "FAIL", "BLOCKED"}:
                 errors.append(f"release gate {name} is not closed: {state}")

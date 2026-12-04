@@ -20,9 +20,12 @@ class QaIdentityTests(unittest.TestCase):
         self.uuid = "com.elgato.hello-world"
         self.source = self.root / (self.uuid + ".sdPlugin")
         self.source.mkdir()
+        (self.source / "bin").mkdir()
+        (self.source / "bin/plugin.js").write_bytes(b"original build")
         self.manifest = self.source / "manifest.json"
         self.metadata = {
             "UUID": self.uuid, "Version": "0.1.0.0",
+            "CodePath": "bin/plugin.js",
             "Nodejs": {"Version": "24", "Debug": "enabled"},
             "Actions": [{"UUID": self.uuid + ".hello", "Name": "Hello"}],
         }
@@ -36,10 +39,67 @@ class QaIdentityTests(unittest.TestCase):
             archive.writestr(self.source.name + "/bin/plugin.js", "original build")
             archive.extractall(self.installed.parent)
 
+    def test_release_rechecks_built_files_even_when_manifest_is_unchanged(self):
+        self.lock()
+        self.assertEqual(self.validate("--require-release").returncode, 0)
+        (self.source / "bin/plugin.js").write_bytes(b"modified build")
+        self.rejects_release("built file differs")
+
+    def test_release_requires_packaged_assets_but_allows_build_only_files(self):
+        (self.source / "debug.map").write_bytes(b"excluded")
+        asset = self.source / "de.json"
+        asset.write_bytes(b"{}")
+        with ZipFile(self.package, "a") as archive:
+            archive.write(asset, self.source.name + "/de.json")
+        shutil.copyfile(asset, self.installed / "de.json")
+        self.lock()
+        self.assertEqual(self.validate("--require-release").returncode, 0)
+        asset.unlink()
+        self.rejects_release("built file differs from the candidate package: de.json")
+
+    def test_release_gate_requires_a_text_observation(self):
+        self.lock()
+        data = json.loads(self.matrix.read_text(encoding="utf-8"))
+        for value in (None, False, [], {}):
+            with self.subTest(value=value):
+                data["release_gates"]["package"]["evidence"] = value
+                self.matrix.write_text(json.dumps(data), encoding="utf-8")
+                self.rejects_release("release gate package requires evidence")
+
+    def test_release_in_a_checkout_with_an_accented_name(self):
+        folder = self.root / "café"
+        folder.mkdir()
+        self.source = self.source.rename(folder / self.source.name)
+        self.manifest = self.source / "manifest.json"
+        self.lock()
+        result = self.validate("--require-release")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_unreadable_git_index_is_not_a_clean_build(self):
+        self.lock()
+        (self.source / ".git/index").write_bytes(b"broken")
+        output = self.root / "investigation.json"
+        result = self.cli("init", "--manifest", self.manifest, "--output", output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        status = json.loads(output.read_text(encoding="utf-8"))["candidate"]["git_dirty_at_init"]
+        self.assertIsNone(status)
+        data = json.loads(self.matrix.read_text(encoding="utf-8"))
+        data["candidate"]["git_dirty_at_init"] = status
+        self.matrix.write_text(json.dumps(data), encoding="utf-8")
+        self.rejects_release("clean worktree was not confirmed")
+
     def cli(self, *args):
         return subprocess.run([sys.executable, str(HELPER), *args], capture_output=True, text=True)
 
     def lock(self, *init_args):
+        git = ["git", "-C", str(self.manifest.parent)]
+        subprocess.run([*git, "init"], check=True, capture_output=True)
+        subprocess.run([*git, "add", "--force", "."], check=True, capture_output=True)
+        subprocess.run(
+            [*git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+             "commit", "--allow-empty", "-m", "fixture"],
+            check=True, capture_output=True,
+        )
         result = self.cli(
             "init", "--manifest", self.manifest, "--package", self.package,
             "--installed-manifest", self.installed / "manifest.json", "--output", self.matrix,
@@ -49,11 +109,7 @@ class QaIdentityTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(self.matrix.read_text(encoding="utf-8"))
         timestamp = data["created_at"]
-        data["candidate"].update(
-            git_sha="0123456789abcdef0123456789abcdef01234567",
-            git_dirty_at_init=False,
-            runtime_restart_timestamp=timestamp,
-        )
+        data["candidate"]["runtime_restart_timestamp"] = timestamp
         data["profile_restore"]["restored"] = True
         evidence_dir = self.root / "evidence"
         evidence_dir.mkdir()
@@ -255,28 +311,15 @@ class QaIdentityTests(unittest.TestCase):
 
     def test_release_binds_commit_to_manifest_repository_head(self):
         self.lock()
-        subprocess.run(["git", "init", str(self.root)], check=True, capture_output=True)
-        subprocess.run(
-            ["git", "-C", str(self.root), "-c", "user.name=Fixture",
-             "-c", "user.email=fixture@example.test", "add", "."],
-            check=True, capture_output=True,
-        )
-        subprocess.run(
-            ["git", "-C", str(self.root), "-c", "user.name=Fixture",
-             "-c", "user.email=fixture@example.test", "commit", "-m", "fixture"],
-            check=True, capture_output=True,
-        )
         data = json.loads(self.matrix.read_text(encoding="utf-8"))
-        data["candidate"]["repo_root"] = str(self.root)
-        head = subprocess.run(
-            ["git", "-C", str(self.root), "rev-parse", "HEAD"],
-            check=True, capture_output=True, text=True,
-        ).stdout.strip()
-        data["candidate"]["git_sha"] = head
+        self.assertEqual(self.validate("--require-release").returncode, 0)
+        (self.source / ".git").rename(self.root / "saved-repository")
+        self.rejects_release("cannot verify the recorded Git checkout")
+        data["candidate"]["repo_root"] = ""
         self.matrix.write_text(json.dumps(data), encoding="utf-8")
-        result = self.validate("--require-release")
-        self.assertEqual(result.returncode, 0, result.stderr)
-
+        self.rejects_release("cannot verify the recorded Git checkout")
+        (self.root / "saved-repository").rename(self.source / ".git")
+        data["candidate"]["repo_root"] = str(self.source)
         data["candidate"]["git_sha"] = "f" * 40
         self.matrix.write_text(json.dumps(data), encoding="utf-8")
         self.rejects_release("differs from the manifest repository HEAD")
@@ -292,6 +335,65 @@ class QaIdentityTests(unittest.TestCase):
         self.lock()
         (self.installed / "bin/plugin.js").write_text("other build", encoding="utf-8")
         self.rejects_release("bin/plugin.js")
+
+    def test_incomplete_package_matching_installation_cannot_certify(self):
+        for field, path in (("CodePath", None), ("CodePath", "empty.js"),
+                            ("CodePathWin", "missing.exe"), ("CodePathMac", "missing"),
+                            ("PropertyInspectorPath", "missing.html")):
+            with self.subTest(field=field, path=path):
+                metadata = dict(self.metadata)
+                if path is None:
+                    del metadata[field]
+                elif field == "PropertyInspectorPath":
+                    metadata["Actions"] = [{**metadata["Actions"][0], field: path}]
+                else:
+                    metadata[field] = path
+                manifest = json.dumps(metadata)
+                self.manifest.write_text(manifest, encoding="utf-8")
+                with ZipFile(self.package, "w") as archive:
+                    archive.writestr(self.source.name + "/manifest.json", manifest)
+                    archive.writestr(self.source.name + "/bin/plugin.js", "original build")
+                    (self.source / "empty.js").touch()
+                    archive.writestr(self.source.name + "/empty.js", "")
+                    archive.extractall(self.installed.parent)
+                self.lock()
+                self.assertEqual(self.validate("--require-complete").returncode, 0)
+                self.rejects_release(field)
+                self.matrix.unlink()
+                shutil.rmtree(self.root / "evidence")
+
+    def test_windows_manifest_paths_match_portable_zip_entries(self):
+        for platforms, field, accepted in (
+            (["windows"], "CodePath", True),
+            (["windows", "mac"], "CodePathWin", True),
+            (["windows", "mac"], "CodePath", False),
+            (["windows", "mac"], "CodePathMac", False),
+        ):
+            with self.subTest(platforms=platforms, field=field):
+                metadata = {
+                    **self.metadata, field: r"bin\plugin.js",
+                    "OS": [{"Platform": name} for name in platforms],
+                }
+                if platforms == ["windows"]:
+                    metadata["Actions"] = [{**metadata["Actions"][0], "PropertyInspectorPath": r"ui\index.html"}]
+                manifest = json.dumps(metadata)
+                self.manifest.write_text(manifest, encoding="utf-8")
+                with ZipFile(self.package, "w") as archive:
+                    archive.writestr(self.source.name + "/manifest.json", manifest)
+                    archive.writestr(self.source.name + "/bin/plugin.js", "original build")
+                    (self.source / "ui").mkdir(exist_ok=True)
+                    (self.source / "ui/index.html").write_bytes(b"<html></html>")
+                    archive.writestr(self.source.name + "/ui/index.html", "<html></html>")
+                    archive.extractall(self.installed.parent)
+                self.lock()
+                result = self.validate("--require-release")
+                self.matrix.unlink()
+                shutil.rmtree(self.root / "evidence")
+                if accepted:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(field, result.stderr)
 
     def test_extra_installed_module_blocks_release(self):
         (self.installed / "bin/old-module.js").write_text("previous build", encoding="utf-8")

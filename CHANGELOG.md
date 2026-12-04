@@ -2,7 +2,7 @@
 
 All notable public changes to this project are documented here.
 
-## Unreleased
+## 0.1.0 - 2026-12-04
 
 - Refresh plugin development, troubleshooting, and release guidance for the current Stream Deck SDK and Elgato Maker documentation.
 

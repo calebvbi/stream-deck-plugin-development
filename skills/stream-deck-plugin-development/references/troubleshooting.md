@@ -2,6 +2,16 @@
 
 Use the installed SDK types, Stream Deck CLI validation, plugin logs, and the local Stream Deck developer tools before guessing at runtime behavior.
 
+If a custom build validates but the plugin exits at startup, extract the installer and run `node --check` on the JavaScript entry file named by the manifest, using the declared Node version. If it fails at `@action`, configure the bundler to transform decorators. For example, with esbuild and Node 24, set `target: "node24"`. Rebuild, repackage and check the extracted file again. A syntax check cannot confirm that dependencies load or actions register. Test a press from that installer.
+
+## The host rejects the plugin or it exits before connecting
+
+Check the Stream Deck app log before changing the bundle. For `OS/version not supported`, check both minimum versions. [Windows 11 reports NT 10.0](https://learn.microsoft.com/en-us/windows/win32/sysinfo/operating-system-version). A Windows manifest minimum of `"11"` can exclude Windows 11 itself. Check the [manifest guidance](manifest.md) and the plugin's actual requirements before changing the floor.
+
+If the app log reports `Attempt to register unexpected connection` just after linking or restarting, let the reload finish. Check for a later connection before restarting only that plugin once. Verify a live press as well as the connection.
+
+For a linked development bundle that exits without a plugin log, check the resolved bundle path and whether the SDK can create and write its `logs` directory. Try creating an empty `logs` folder inside the disposable development bundle, then restart only that plugin. Confirm the connection and first action. Keep logs out of the installer. If it still fails, replay the extracted entry point with [registration arguments](isolated-build.md) and inspect the process error.
+
 ## A documented method, event, or CLI option is missing
 
 For a TypeScript error, check the installed SDK version and declarations. For a CLI option, compare the project-local executable's version and help with the `streamdeck` found on the shell path. An npm script can use a different CLI from the one in the terminal. For a missing event, open the installed SDK's `docs/references/websocket/plugin.mdx` for backend traffic or `ui.mdx` for Property Inspector traffic. Follow the page's imports to the event definitions and confirm the host version supports the event. See `official-sources.md` for older packages.
@@ -49,6 +59,8 @@ streamdeck restart <plugin-uuid>
 Inspect `package.json` before assuming the project uses the standard scripts.
 
 ## Property inspector debugging
+
+If the bundle checker reports `AMBIGUOUS_RESOURCE`, inspect the whole referenced path for sibling names that differ only in case or Unicode spelling. Give distinct assets distinct names and update their references. For an image missing on just one display, inspect the selected `srcset` URL and CSS in the extracted package. A copied nonbreaking space (`%C2%A0`) can be part of the filename. Repack and check both display densities.
 
 Enable developer mode when needed:
 

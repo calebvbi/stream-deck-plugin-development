@@ -28,10 +28,14 @@ checks manually and report that the helper was not run.
 
 ## Choose a workflow
 
+- Start with the task the maker is interrupting. Agree on the gesture, expected result, how soon feedback is useful, and what to do if it fails. Check the project before asking. If a consequential choice remains, ask one question with a recommendation and its tradeoff. Pick reversible defaults. Offer one useful refinement and make added setup, permissions or cost optional.
+- For personal use, get one useful interaction working early. Give the maker a short, safe way to try it and say exactly what should change and what should stay untouched. Keep private workflows local when possible. Show how to change the most useful setting. For free or paid distribution, or converting a personal tool, use `references/maker-launch.md`.
+- When the wizard must leave the installed app untouched, use `references/isolated-build.md` for a standalone build and packaged key test. Follow the template’s Windows OS version convention. Windows 11 reports NT 10.0.
+- For dynamic key artwork, send a plugin-local path or an encoded image data URL. Check the actual outgoing value and two visibly different states on the key. See `references/keys.md`.
 - For a new plugin, read `references/getting-started.md`, `references/manifest.md`, and `references/cli-distribution.md`. Define what the maker should see or control on the first use, what confirms success, and how a user recovers from an unavailable target. Choose the controller, settings, integration, compatibility floor, destination, distribution intent, and permanent plugin UUID before scaffolding.
-- For interaction or visual design, read `references/plugin-guidelines.md` for artwork roles, Elgato's icon catalog and sizes. Use `references/property-inspector.md` to choose configuration controls. Before calling the design finished, view the populated action list, the key or feedback layout at its intended size, and the inspector with real settings. Exercise the main interaction and a failure or empty state where applicable.
+- For interaction or visual design, read `references/plugin-guidelines.md` for artwork roles, Elgato's icon catalog and sizes. Use `references/property-inspector.md` to choose configuration controls. Before calling the design finished, view the populated action list, the key or feedback layout at its intended size, and the inspector with real settings. Try adjacent keys with the same long name ending in 1 and 2. Keep the distinguishing characters visible. Exercise the main interaction and a failure or empty state. If a resource goes missing, restore it. Before pressing again, check that the key and open inspector distinguish recovery from a pending retry.
 - For a new action in an existing plugin, follow **Add an action** in `references/actions-events.md`. Exercise the new action after rebuilding.
-- For implementation work, inspect `package.json`, the manifest, the package lock, and installed SDK types. When a manifest exists, run `scripts/inspect_project.py` to derive a fresh project snapshot. Read only the references routed for the feature, then use the repository's existing build and test commands.
+- For implementation work, inspect `package.json`, the manifest, the package lock, and installed SDK types. When a manifest exists, run the skill’s `scripts/inspect_project.py` with `--project .` from the plugin root to get a fresh snapshot. Read only the references routed for the feature, then use the repository's existing build and test commands.
 - For troubleshooting, reproduce the failure at the lowest available evidence layer. Run `scripts/inspect_project.py`, then read `references/troubleshooting.md` and the reference for the failing feature before changing source.
 - For release or causal QA, read `references/qa-certification.md`. Lock the candidate identity before runtime testing, run the bundled Property Inspector closure verifier when a PI exists, and keep each evidence layer separate.
 
@@ -52,7 +56,7 @@ Register every action and global event handler before `streamDeck.connect()`. Tr
 | SDK 3 migration, settings events and credential storage | `references/settings.md` |
 | Property Inspectors and sdpi-components | `references/property-inspector.md` |
 | Device types, device events, profiles | `references/devices-profiles.md` |
-| Controlling another app, keeping keys in sync, reconnecting, app monitoring, deep links, embedded resources, file exports, logging, localization | `references/platform-services.md` |
+| Controlling another app, keeping keys in sync, reconnecting, app monitoring, deep links, embedded resources, file exports and safe replacement, logging, localization | `references/platform-services.md` |
 | CLI, validation, packaging, DRM, distribution | `references/cli-distribution.md` |
 | Marketplace UX, images, and Property Inspector requirements | `references/plugin-guidelines.md` |
 | Runtime, build, Property Inspector, and layout failures | `references/troubleshooting.md` |
@@ -75,7 +79,7 @@ Register every action and global event handler before `streamDeck.connect()`. Tr
 ## Prove completion
 
 1. Record the inspected manifest, package, SDK version, and applicable repository instructions.
-2. Build or type-check with the repository's one-shot command. Run defined lint and tests when relevant.
+2. Build and type-check. Run the type checker separately if bundling can succeed with type errors. Run defined lint and tests when relevant.
 3. For a plugin with a Property Inspector, bundle its static dependencies locally. Run `streamdeck validate <plugin-uuid>.sdPlugin` when the CLI is available. Before distribution, [test the packaged plugin](references/cli-distribution.md#test-the-packaged-plugin), including inspector resources and actions that load files on first use.
 4. Confirm manifest and implementation UUIDs, settings paths, declared controllers, and generated output match.
 5. For compatibility work, test the packaged plugin on the declared minimum host. An unchanged manifest is not compatibility proof.
