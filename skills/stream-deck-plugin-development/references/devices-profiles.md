@@ -38,6 +38,8 @@ Use the SDK device manager to observe:
 
 Use the device data supplied by the SDK rather than inferring behavior solely from model names.
 
+For an inventory, key records by device ID. A known device and a currently connected device can have different counts. Initialize from the SDK's device collection, update connection state on connect/disconnect, and refresh metadata on change. Exercise two devices with the same name, reconnection of the same ID, and a placement that becomes visible after the events.
+
 ## Controller capability
 
 Declare actions by controller surface (`Keypad`, `Encoder`, or `Neo`) rather than targeting individual hardware models whenever possible.
@@ -54,9 +56,11 @@ Plugins may distribute pre-defined `.streamDeckProfile` files and declare them i
 
 Important limitations:
 
-- Plugins can switch only to profiles bundled with the plugin and declared in the manifest.
-- Plugins cannot access or switch to arbitrary user-defined profiles.
+- To switch to a named profile, use one bundled with the plugin and declared in the manifest. Pass its exact manifest name and the triggering action's device ID.
+- To return to the profile that was previously active on that device, call `streamDeck.profiles.switchToProfile(ev.action.device.id)` with no profile name. This works without learning or enumerating user profile names. Plugins have no arbitrary user-profile lookup.
 - Manifest `Profiles[].Name` is the profile path/name without the `.streamDeckProfile` extension.
 - `AutoInstall` defaults to `true`; when false, installation is deferred until the plugin first attempts to switch to the bundled profile.
 
 Use `streamDeck.profiles.switchToProfile(...)` according to installed SDK types.
+
+Author each supported layout in a dedicated Stream Deck profile and export it from **Preferences → Profiles**. Check the export for personal actions, settings and machine-specific paths before bundling it. Install the packed plugin on the intended device and open the profile from a key. On first use, accept the native install prompt if offered. Verify the expected page appears, use an action inside it, return to the starting profile, and open it again. If approval closes the dialog but the page stays put, inspect the Stream Deck application log for profile import errors and check the packaged export on that layout.

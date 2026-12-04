@@ -14,12 +14,20 @@ Pass `--manifest` when the repository contains more than one `*.sdPlugin/manifes
 
 The inspector reads the manifest, package metadata, package locks, installed SDK package when present, controller declarations, UUIDs, Property Inspector paths, Encoder layouts, and declared compatibility. It does not install packages, run project commands, call the network, validate a package, or prove host behavior.
 
+`manifest.code_path` describes the required shared entry point. `manifest.platform_code_paths` lists any explicit `CodePathMac` and `CodePathWin` overrides. When troubleshooting a startup failure, check the override for the affected OS first, then run the packaged plugin on that OS. See the [official manifest reference](https://docs.elgato.com/streamdeck/sdk/references/manifest/).
+
+The inspector looks for the nearest project `package.json` above the `.sdPlugin` directory, within the selected project. A bundle can contain its own `package.json` for native dependencies. The inspector uses that file when inspecting the bundle on its own or when there is no enclosing package.
+
+The inspector fingerprints npm, pnpm, Yarn and Bun lockfiles. It extracts SDK versions from `package-lock.json` only. For other lockfiles, inspect the installed package or use the project’s package manager to resolve the version.
+
+For an npm workspace, pass the workspace root as `--project` and the plugin's specific manifest as `--manifest`. The inspector can then locate the shared package lock and distinguish a plugin's own SDK from a version installed at the workspace root.
+
 Treat these report states literally:
 
 - `DECLARED` records a project claim such as `Software.MinimumVersion`.
 - `STATIC` records a file, path, hash, or package fact observed during inspection.
-- `CONFLICT` identifies incompatible declared facts, such as a Neo controller below its host minimum.
-- `UNVERIFIED` names runtime proof that inspection cannot provide.
+- `CONFLICT` identifies incompatible declarations, including a Neo controller below its host minimum or a macOS JavaScript entry point requesting Node 24 or 26 below macOS 13.5.
+- `UNVERIFIED` identifies evidence the inspector could not establish.
 
 Regenerate the report after changes. Do not maintain a second project-context file that can drift from the manifest or package lock.
 

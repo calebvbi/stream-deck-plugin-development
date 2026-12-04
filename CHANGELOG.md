@@ -2,6 +2,10 @@
 
 All notable public changes to this project are documented here.
 
+## Unreleased
+
+- Refresh plugin development, troubleshooting, and release guidance for the current Stream Deck SDK and Elgato Maker documentation.
+
 ## 0.1.0-rc.4 - 2026-08-27
 
 - Declared the MIT license in the skill frontmatter for Agent Skills publication tools.

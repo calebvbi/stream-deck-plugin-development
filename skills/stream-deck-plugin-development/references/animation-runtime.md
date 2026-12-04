@@ -1,8 +1,10 @@
 # Animation Runtime
 
-Stream Deck receives snapshots, not an animation primitive. Treat SVG, GIF, PNG,
-and artwork layers as content formats; verify which component generates frames,
-which clock schedules them, and which SDK call delivers them.
+For a fixed animated key image, a state image in the manifest can reference an
+animated GIF. For programmatic motion, send individual supported static frames;
+`setImage` does not animate a GIF. Decide which path the action needs before
+introducing a timer. The scheduling checklist below applies to plugin-generated frames.
+[Keys guide](https://docs.elgato.com/streamdeck/sdk/guides/keys/) · [Image guidelines](https://docs.elgato.com/guidelines/stream-deck/plugins/)
 
 ## Runtime checklist
 
@@ -15,8 +17,8 @@ which clock schedules them, and which SDK call delivers them.
    Semantic status alone is not proof that a key or dial consumes the current tick.
 4. Cap device writes. Deduplicate identical bytes, coalesce pending work to the newest
    frame, and drop disposable motion frames while an earlier write remains in flight.
-   Resolution of `setImage` or `setFeedback` proves host acceptance, not physical LCD
-   application.
+   A resolved `setImage` or `setFeedback` records that the SDK sent the command.
+   Measure elapsed time between sends independently. Observe the target display to verify rendering.
 5. Cancel work on semantic-state change, motion-preference change, `onWillDisappear`,
    profile/page removal, action replacement, and plugin disposal. Tests must assert
    that cancelled owners produce zero late writes.

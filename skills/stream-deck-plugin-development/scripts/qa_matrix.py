@@ -10,10 +10,12 @@ import html
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
+import zipfile
 from collections import Counter
-from typing import Any
+from typing import Any, BinaryIO
 
 
 VERDICTS = {"NOT_RUN", "PASS", "FAIL", "APP_BLOCKED", "BLOCKED", "NOT_APPLICABLE"}
@@ -35,6 +37,8 @@ RELEASE_GATES = (
     "windows",
     "ci_release",
 )
+COMMIT_PATTERN = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\Z")
+MAX_FUTURE_SKEW = dt.timedelta(minutes=5)
 
 
 def utc_now() -> str:
@@ -44,19 +48,81 @@ def utc_now() -> str:
 def sha256_file(path: pathlib.Path | None) -> str:
     if path is None or not path.is_file():
         return ""
-    digest = hashlib.sha256()
     with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
+        return sha256_stream(handle)
+
+
+def sha256_stream(handle: BinaryIO) -> str:
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+        digest.update(chunk)
     return digest.hexdigest()
 
 
 def load_json(path: pathlib.Path) -> dict[str, Any]:
-    with path.open("r", encoding="utf-8") as handle:
+    with path.open("rb") as handle:
         value = json.load(handle)
     if not isinstance(value, dict):
         raise ValueError(f"Expected a JSON object: {path}")
     return value
+
+
+def installation_error(
+    source: dict[str, Any], source_path: pathlib.Path,
+    package: pathlib.Path | None, installed: pathlib.Path | None,
+) -> str | None:
+    """Compare the source manifest and installed files with the exact CLI package."""
+    if not package or not installed or installed.name != "manifest.json":
+        return "release identity requires --package and --installed-manifest"
+    uuid = source.get("UUID")
+    if not isinstance(uuid, str) or not uuid:
+        return "candidate manifest requires a plugin UUID"
+    root = installed.parent.resolve()
+    if source_path.resolve().parent == root:
+        return "source and installed manifests refer to the same bundle directory; install the package separately"
+    prefix = f"{uuid}.sdPlugin/"
+    try:
+        if load_json(installed).get("UUID") != uuid:
+            return "installed plugin UUID differs from the candidate manifest"
+        with zipfile.ZipFile(package) as archive:
+            with archive.open(prefix + "manifest.json") as handle:
+                packed = json.load(handle)
+            expected = dict(source)
+            if isinstance(source.get("Nodejs"), dict):
+                # The CLI strips the debugger option when packing.
+                expected["Nodejs"] = {k: v for k, v in source["Nodejs"].items() if k != "Debug"}
+            if packed != source and packed != expected:
+                return "candidate manifest differs from the packaged manifest"
+            seen = set()
+            for member in archive.infolist():
+                if member.is_dir():
+                    continue
+                relative = pathlib.PurePosixPath(member.filename.removeprefix(prefix))
+                if (
+                    member.filename != prefix + relative.as_posix()
+                    or ".." in relative.parts
+                    or relative.is_absolute()
+                    or "\\" in member.filename
+                    or relative in seen
+                ):
+                    return f"invalid or duplicate package entry: {member.filename}"
+                seen.add(relative)
+                target = (root / relative).resolve()
+                if not target.is_relative_to(root):
+                    return f"installed file resolves outside the bundle: {relative}"
+                with archive.open(member) as handle:
+                    if sha256_stream(handle) != sha256_file(target):
+                        return f"installed file differs from the candidate package: {relative}"
+            for entry in root.rglob("*"):
+                if entry.is_dir() and not entry.is_symlink():
+                    continue
+                relative = pathlib.PurePosixPath(entry.relative_to(root).as_posix())
+                if relative in seen or (relative.parent.as_posix() == "logs" and relative.suffix == ".log"):
+                    continue
+                return f"installed file is absent from the candidate package: {relative}"
+    except (KeyError, OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
+        return f"cannot verify the installed package: {error}"
+    return None
 
 
 def write_json(path: pathlib.Path, value: dict[str, Any], force: bool = False) -> None:
@@ -111,6 +177,75 @@ def git_value(cwd: pathlib.Path, *args: str) -> str:
         return ""
 
 
+def timestamp_value(value: Any) -> dt.datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = dt.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(dt.timezone.utc)
+
+
+def artifact_errors(
+    artifacts: Any, matrix_path: pathlib.Path, label: str,
+) -> list[str]:
+    if not isinstance(artifacts, list) or not artifacts:
+        return [f"{label} requires at least one locally accessible evidence artifact"]
+    errors: list[str] = []
+    for index, value in enumerate(artifacts, start=1):
+        if not isinstance(value, str) or not value.strip():
+            errors.append(f"{label} artifact {index} must be a non-empty path")
+            continue
+        path = pathlib.Path(value).expanduser()
+        if not path.is_absolute():
+            path = matrix_path.parent / path
+        try:
+            resolved = path.resolve(strict=True)
+            if not resolved.is_file():
+                errors.append(f"{label} artifact {index} is not a file: {value}")
+                continue
+            with resolved.open("rb") as handle:
+                if not handle.read(1):
+                    errors.append(f"{label} artifact {index} is empty: {value}")
+        except (OSError, RuntimeError):
+            errors.append(f"{label} artifact {index} is not accessible: {value}")
+    return errors
+
+
+def release_commit_errors(
+    candidate: dict[str, Any], manifest_path: pathlib.Path,
+) -> list[str]:
+    sha = str(candidate.get("git_sha", "")).strip()
+    errors: list[str] = []
+    if not COMMIT_PATTERN.fullmatch(sha):
+        errors.append("candidate git_sha must be a full 40- or 64-character hexadecimal commit")
+
+    actual_root_value = git_value(manifest_path.parent, "rev-parse", "--show-toplevel")
+    if not actual_root_value:
+        return errors
+    actual_root = pathlib.Path(actual_root_value).resolve()
+    recorded_root_value = str(candidate.get("repo_root", "")).strip()
+    if not recorded_root_value:
+        errors.append("candidate repo_root is required when the manifest belongs to a Git repository")
+    else:
+        try:
+            recorded_root = pathlib.Path(recorded_root_value).expanduser().resolve()
+        except (OSError, RuntimeError):
+            recorded_root = pathlib.Path(recorded_root_value)
+        if recorded_root != actual_root:
+            errors.append("candidate repo_root differs from the manifest's Git repository")
+    actual_head = git_value(actual_root, "rev-parse", "HEAD")
+    if actual_head and COMMIT_PATTERN.fullmatch(sha) and actual_head.lower() != sha.lower():
+        errors.append("candidate git_sha differs from the manifest repository HEAD")
+    return errors
+
+
 def repo_identity(manifest: pathlib.Path) -> tuple[str, str, bool]:
     repo_root = git_value(manifest.parent, "rev-parse", "--show-toplevel")
     if not repo_root:
@@ -151,11 +286,12 @@ def build_matrix(args: argparse.Namespace) -> dict[str, Any]:
     repo_root, git_sha, git_dirty = repo_identity(manifest_path)
     package_path = pathlib.Path(args.package).expanduser().resolve() if args.package else None
     installed_path = (
-        pathlib.Path(args.installed_manifest).expanduser().resolve()
+        pathlib.Path(args.installed_manifest).expanduser().absolute()
         if args.installed_manifest
         else None
     )
     installed_manifest = load_json(installed_path) if installed_path and installed_path.is_file() else {}
+    identity_error = installation_error(manifest, manifest_path, package_path, installed_path)
     controllers = list(dict.fromkeys(args.controller or CONTROLLERS))
     controlled_system_version = (
         getattr(args, "controlled_system_version", "") or getattr(args, "app_build", "")
@@ -191,7 +327,7 @@ def build_matrix(args: argparse.Namespace) -> dict[str, Any]:
             }
         )
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "created_at": utc_now(),
         "candidate": {
             "repo_root": repo_root,
@@ -205,6 +341,8 @@ def build_matrix(args: argparse.Namespace) -> dict[str, Any]:
             "package_sha256": sha256_file(package_path),
             "installed_manifest_path": str(installed_path) if installed_path else "",
             "installed_manifest_sha256": sha256_file(installed_path),
+            "installed_plugin_uuid": installed_manifest.get("UUID"),
+            "installation_check": identity_error or "matched",
             "installed_plugin_version": str(installed_manifest.get("Version", "")),
             "controlled_system": controlled_system,
             "controlled_system_version": controlled_system_version,
@@ -217,7 +355,7 @@ def build_matrix(args: argparse.Namespace) -> dict[str, Any]:
             "runtime_restart_timestamp": "",
         },
         "release_gates": {
-            name: {"state": "NOT_RUN", "evidence": "", "owner": ""}
+            name: {"state": "NOT_RUN", "evidence": "", "artifacts": [], "owner": ""}
             for name in RELEASE_GATES
         },
         "profile_restore": {
@@ -244,13 +382,14 @@ def evidence_text(row: dict[str, Any], key: str) -> str:
 
 def validate_matrix(
     matrix: dict[str, Any],
+    matrix_path: pathlib.Path,
     manifest_path: pathlib.Path,
     require_complete: bool,
     require_release: bool,
 ) -> list[str]:
     errors: list[str] = []
     schema_version = matrix.get("schema_version", 1)
-    if schema_version not in {1, 2}:
+    if schema_version not in {1, 2, 3}:
         errors.append(f"unsupported schema_version {schema_version!r}")
     candidate = matrix.get("candidate") if isinstance(matrix.get("candidate"), dict) else {}
     candidate_controllers = candidate.get("controllers")
@@ -268,6 +407,36 @@ def validate_matrix(
         errors.append("manifest hash differs from the candidate lock")
     if require_release:
         require_complete = True
+        if schema_version != 3:
+            errors.append("release identity requires a new matrix from qa_matrix.py init")
+        elif candidate.get("installation_check") != "matched":
+            errors.append(str(candidate.get("installation_check") or "installation was unverified at init"))
+        elif candidate.get("installed_plugin_uuid") != manifest.get("UUID") or candidate.get("plugin_uuid") != manifest.get("UUID"):
+            errors.append("locked plugin UUID differs from the candidate manifest")
+        else:
+            package = pathlib.Path(candidate.get("package_path") or "")
+            installed = pathlib.Path(candidate.get("installed_manifest_path") or "")
+            if sha256_file(package) != candidate.get("package_sha256"):
+                errors.append("candidate package hash differs from the candidate lock")
+            if sha256_file(installed) != candidate.get("installed_manifest_sha256"):
+                errors.append("installed manifest hash differs from the candidate lock")
+            if issue := installation_error(manifest, manifest_path, package, installed):
+                errors.append(issue)
+        errors.extend(release_commit_errors(candidate, manifest_path))
+        created_at = timestamp_value(matrix.get("created_at"))
+        runtime_restart = timestamp_value(candidate.get("runtime_restart_timestamp"))
+        now = dt.datetime.now(dt.timezone.utc)
+        if created_at is None:
+            errors.append("created_at must be an ISO 8601 timestamp with a timezone")
+        elif created_at > now + MAX_FUTURE_SKEW:
+            errors.append("created_at is implausibly in the future")
+        if runtime_restart is None:
+            errors.append("candidate runtime_restart_timestamp must be an ISO 8601 timestamp with a timezone")
+        else:
+            if runtime_restart > now + MAX_FUTURE_SKEW:
+                errors.append("candidate runtime_restart_timestamp is implausibly in the future")
+            if created_at is not None and runtime_restart < created_at:
+                errors.append("candidate runtime_restart_timestamp predates matrix creation")
     if require_complete:
         required_identity = {
             "git_sha": candidate.get("git_sha"),
@@ -293,8 +462,13 @@ def validate_matrix(
 
     expected = {
         (item["action_uuid"], item["controller"])
-        for item in manifest_inventory(manifest, controllers, include_hidden)
+        for item in manifest_inventory(manifest, controllers, include_hidden or require_release)
     }
+    if require_release and not expected:
+        errors.append(
+            "release matrix has no manifest actions for selected controllers: "
+            + ", ".join(controllers)
+        )
     rows = matrix.get("rows")
     if not isinstance(rows, list):
         return errors + ["rows must be an array"]
@@ -307,6 +481,8 @@ def validate_matrix(
     unexpected = sorted(observed - expected)
     if missing:
         errors.append(f"manifest actions missing from matrix: {missing}")
+        if require_release and not include_hidden:
+            errors.append("release coverage includes hidden actions; initialize a full matrix")
     if unexpected:
         errors.append(f"matrix actions absent from manifest inventory: {unexpected}")
 
@@ -332,11 +508,22 @@ def validate_matrix(
             for key in ("trigger_received", "plugin_outcome", "target_after", "surface_after"):
                 if not evidence_text(row, key):
                     errors.append(f"{label}: {verdict} requires evidence.{key}")
-            expected_no_target_mutation = bool(
-                row.get("expected_no_target_mutation", row.get("expected_no_app_mutation", False))
-            )
-            if not expected_no_target_mutation and not evidence_text(row, "target_before"):
+            no_mutation = row.get("expected_no_target_mutation", row.get("expected_no_app_mutation", False))
+            if not isinstance(no_mutation, bool):
+                errors.append(f"{label}: expected_no_target_mutation must be a boolean")
+            if no_mutation is not True and not evidence_text(row, "target_before"):
                 errors.append(f"{label}: {verdict} requires evidence.target_before")
+        if require_release and verdict == "PASS":
+            trigger_timestamp = timestamp_value(row.get("trigger_timestamp"))
+            if trigger_timestamp is None:
+                errors.append(f"{label}: PASS requires an ISO 8601 trigger_timestamp with a timezone")
+            else:
+                if trigger_timestamp > now + MAX_FUTURE_SKEW:
+                    errors.append(f"{label}: trigger_timestamp is implausibly in the future")
+                if runtime_restart is not None and trigger_timestamp < runtime_restart:
+                    errors.append(f"{label}: trigger_timestamp predates the runtime restart")
+            evidence = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
+            errors.extend(artifact_errors(evidence.get("artifacts"), matrix_path, label))
         if verdict == "APP_BLOCKED" and not str(row.get("blocker", "")).strip():
             errors.append(f"{label}: APP_BLOCKED requires a concrete blocker")
         if require_release and verdict == "APP_BLOCKED":
@@ -351,6 +538,11 @@ def validate_matrix(
             errors.append(f"{label}: NOT_APPLICABLE requires disposition and source/spec notes")
         if require_complete and verdict in {"NOT_RUN", "FAIL", "BLOCKED"}:
             errors.append(f"{label}: incomplete verdict {verdict}")
+
+    if require_release and expected and not any(
+        isinstance(row, dict) and row.get("verdict") == "PASS" for row in rows
+    ):
+        errors.append("release matrix requires at least one PASS row for the selected controllers")
 
     gates = matrix.get("release_gates")
     if not isinstance(gates, dict):
@@ -368,11 +560,17 @@ def validate_matrix(
                 errors.append(f"release gate {name} requires evidence")
             if require_release and state in {"NOT_RUN", "FAIL", "BLOCKED"}:
                 errors.append(f"release gate {name} is not closed: {state}")
+            elif require_release and state == "NOT_APPLICABLE" and name in {"package", "installed_runtime"}:
+                errors.append(f"release gate {name} requires PASS")
+            elif require_release:
+                errors.extend(
+                    artifact_errors(gate.get("artifacts"), matrix_path, f"release gate {name}")
+                )
 
     restore = matrix.get("profile_restore")
     if not isinstance(restore, dict):
         errors.append("profile_restore must be an object")
-    elif require_complete and not restore.get("restored"):
+    elif require_complete and restore.get("restored") is not True:
         errors.append("profile restoration is not confirmed")
     return errors
 
@@ -409,10 +607,13 @@ def render_report(matrix: dict[str, Any]) -> str:
     gate_rows = ""
     for name, gate in matrix.get("release_gates", {}).items():
         state = str(gate.get("state", "NOT_RUN"))
+        gate_evidence = str(gate.get("evidence", ""))
+        if gate.get("artifacts"):
+            gate_evidence += "\nartifacts: " + json.dumps(gate["artifacts"], ensure_ascii=False)
         gate_rows += (
             f"<tr><th>{esc(name.replace('_', ' ').title())}</th>"
             f'<td data-label="State"><span class="pill {status_class(state)}">{esc(state)}</span></td>'
-            f"<td data-label=\"Evidence\">{esc(gate.get('evidence', ''))}</td>"
+            f"<td data-label=\"Evidence\"><pre>{esc(gate_evidence)}</pre></td>"
             f"<td data-label=\"Owner\">{esc(gate.get('owner', ''))}</td></tr>"
         )
     matrix_rows = ""
@@ -488,6 +689,7 @@ def command_validate(args: argparse.Namespace) -> int:
     manifest_path = pathlib.Path(args.manifest).expanduser().resolve()
     errors = validate_matrix(
         load_json(matrix_path),
+        matrix_path,
         manifest_path,
         args.require_complete,
         args.require_release,
@@ -522,7 +724,12 @@ def parser() -> argparse.ArgumentParser:
         choices=CONTROLLERS,
         help="controller to inventory; repeat as needed (default: all current controllers)",
     )
-    init.add_argument("--include-hidden", action="store_true")
+    visibility = init.add_mutually_exclusive_group()
+    visibility.add_argument("--include-hidden", dest="include_hidden", action="store_true",
+                            help="include actions hidden from the actions list (default)")
+    visibility.add_argument("--visible-only", dest="include_hidden", action="store_false",
+                            help="limit an investigation to actions shown in the actions list")
+    init.set_defaults(include_hidden=True)
     init.add_argument("--package", default="")
     init.add_argument("--installed-manifest", default="")
     init.add_argument("--controlled-system", default="")

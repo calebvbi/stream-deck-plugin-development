@@ -31,6 +31,15 @@ streamDeck.connect();
 
 Register all plugin actions before connecting. As a general rule, call `streamDeck.connect()` last in the entry file.
 
+## Add an action
+
+1. Choose a permanent action UUID under the plugin UUID. Identify the controller, the input or appearance event, and the result the user should see.
+2. Add a `SingletonAction` subclass with that decorator UUID. Import and register the class in the plugin entry point before connecting.
+3. Add the matching entry in `manifest.json`. Include its name, supported controllers and assets. Set the Property Inspector path if the action needs configuration. Follow the controller-specific guide for states or layouts.
+4. Run the one-shot build and CLI validator. Place a fresh instance in Stream Deck, trigger the action (or display the Neo Infobar), and check its result. The CLI can accept a manifest entry even when the plugin never registers its class.
+
+When a background change should update multiple placements, use `this.actions` for visible instances of this action type or `streamDeck.actions` for all visible plugin actions. Check the controller before updating its surface. Test two placements with different settings and a page change to catch stale or shared state.
+
 ## Controllers
 
 The live manifest exposes three controller surfaces:
@@ -39,18 +48,13 @@ The live manifest exposes three controller surfaces:
 - Dial: `"Encoder"` in the manifest. Includes a dial plus its associated touch-display region.
 - Infobar: `"Neo"` in the manifest. Targets the Stream Deck Neo infobar and is available from Stream Deck 7.6.
 
-Do not assume every action instance supports both.
-
-Current official input-event documentation still assigns key events to `Keypad` and
-dial/touch events to `Encoder`. Shared lifecycle payloads can report `Neo`. Treat Neo
-as a separate visual surface, narrow on the actual controller, and use the installed
-SDK types rather than assuming key or dial input methods apply.
+SDK 3 models `Action<Settings>` as a union. In a shared handler, narrow `ev.action` with `isKey()`, `isDial()` or `isNeoInfobar()` before calling a controller-specific method. Key and dial events identify their input surface. The Neo Infobar is display-only.
 
 ## Shared lifecycle/events
 
 Common action lifecycle behavior includes `onWillAppear`, `onWillDisappear`, settings changes, PI visibility/messages, and controller-specific input events.
 
-Use the event/action object's actual TypeScript type to determine available methods. For handlers shared across controller types, narrow with SDK helpers such as `Action.isKey()` before calling key-only methods.
+For the Infobar appearance handler and its layout file, see [Neo Infobar](dials-layouts.md#neo-infobar).
 
 ## Settings
 

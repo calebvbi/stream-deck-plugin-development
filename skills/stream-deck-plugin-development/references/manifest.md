@@ -11,8 +11,7 @@ Official reference: https://docs.elgato.com/streamdeck/sdk/references/manifest/
 ## Current high-level rules
 
 - `SDKVersion` supports `2` or `3`; Elgato currently recommends `3`.
-- `Nodejs.Version` supports `"20"` or `"24"`.
-- Current new-development guidance uses Node.js 24+ and Stream Deck 7.1+.
+- For Stream Deck 7.1 and later, `Nodejs.Version` accepts `"20"`, `"24"` or `"26"`. Earlier Node-capable hosts use `"20"`. The current scaffold selects `"24"`.
 - Action controllers are `"Keypad"`, `"Encoder"`, and/or `"Neo"`.
 - `"Neo"` targets the Stream Deck Neo infobar and requires Stream Deck 7.6 or later.
 - Action UUIDs must be prefixed by the plugin UUID.
@@ -37,7 +36,7 @@ Do not blindly copy this over an existing manifest; preserve project compatibili
     "Version": "24"
   },
   "OS": [
-    { "Platform": "mac", "MinimumVersion": "13" },
+    { "Platform": "mac", "MinimumVersion": "13.5" },
     { "Platform": "windows", "MinimumVersion": "10" }
   ],
   "SDKVersion": 3,
@@ -49,7 +48,9 @@ Do not blindly copy this over an existing manifest; preserve project compatibili
 }
 ```
 
-The OS values above are illustrative, not universal requirements. Choose OS minimums based on the plugin's actual dependencies and requirements.
+Declare the OS version your runtime and plugin dependencies require. The manifest accepts a version string including the minor version. Node 24 and 26 target macOS 13.5 or later on both Intel and Apple silicon, so this Node 24 example declares `"13.5"`. Recheck the runtime's platform table when changing majors or adding a native dependency. [Node 24 platforms](https://github.com/nodejs/node/blob/v24.x/BUILDING.md#platform-list) · [Node 26 platforms](https://github.com/nodejs/node/blob/v26.x/BUILDING.md#platform-list)
+
+The Windows value `"10"` follows Elgato's published Counter manifest. Separately check the desktop app's support policy when promising compatibility to users. Elgato lists Windows 11 and macOS 13.0 for the current app. Test the packaged plugin on the oldest host and OS combination you claim. [Elgato Counter manifest](https://github.com/elgatosf/streamdeck/blob/main/examples/counter/com.elgato.counter.sdPlugin/manifest.json) · [Elgato system requirements](https://help.elgato.com/hc/en-us/articles/34512594204049-Elgato-Stream-Deck-Software-System-Requirements)
 
 ## Actions
 
@@ -82,10 +83,9 @@ For an action supporting dials:
 ```
 
 For a Neo infobar action, declare `"Controllers": ["Neo"]` and set
-`Software.MinimumVersion` to at least `"7.6"`. Use the action state image and shared
-lifecycle contract; do not add invented Neo-specific metadata or input handlers.
+`Software.MinimumVersion` to at least `"7.6"`. Initialize its layout on every appearance as shown in [Neo Infobar layouts](dials-layouts.md#neo-infobar).
 
-Current built-in layout IDs accepted by the manifest are:
+The manifest accepts these built-in Encoder layouts:
 
 - `$X1`
 - `$A0`

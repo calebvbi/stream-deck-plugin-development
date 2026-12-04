@@ -26,6 +26,7 @@ LOCKFILE_NAMES = ("package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"
 SOURCE_SUFFIXES = {".cjs", ".js", ".jsx", ".mjs", ".ts", ".tsx"}
 CONTROLLER_ORDER = {"Keypad": 0, "Encoder": 1, "Neo": 2}
 NEO_MINIMUM = "7.6"
+NODE_MACOS_MINIMUM = {"24": "13.5", "26": "13.5"}
 
 
 def load_json(path: pathlib.Path) -> dict[str, Any]:
@@ -93,16 +94,18 @@ def discover_manifest(project: pathlib.Path, selected: pathlib.Path | None) -> p
 
 
 def find_package(project: pathlib.Path, manifest: pathlib.Path) -> pathlib.Path | None:
-    current = manifest.parent
-    while True:
-        package = current / "package.json"
+    bundle = manifest.parent
+    bundle_package = None
+    for directory in (bundle, *bundle.parents):
+        package = directory / "package.json"
         if package.is_file() and not package.is_symlink():
-            return package
-        if current == project:
-            return None
-        if project not in current.parents:
-            return None
-        current = current.parent
+            if directory != bundle or not bundle.name.endswith(".sdPlugin"):
+                return package
+            # Native dependencies can have their own package inside the shipped bundle.
+            bundle_package = package
+        if directory == project:
+            break
+    return bundle_package
 
 
 def dependency_range(package: dict[str, Any]) -> str | None:
@@ -113,22 +116,36 @@ def dependency_range(package: dict[str, Any]) -> str | None:
     return None
 
 
-def locked_sdk_versions(lockfile: pathlib.Path) -> list[str]:
-    if lockfile.name != "package-lock.json":
-        return []
-    lock = load_json(lockfile)
-    versions: set[str] = set()
-    packages = lock.get("packages")
-    if isinstance(packages, dict):
-        entry = packages.get("node_modules/@elgato/streamdeck")
-        if isinstance(entry, dict) and isinstance(entry.get("version"), str):
-            versions.add(entry["version"])
-    dependencies = lock.get("dependencies")
-    if isinstance(dependencies, dict):
-        entry = dependencies.get("@elgato/streamdeck")
-        if isinstance(entry, dict) and isinstance(entry.get("version"), str):
-            versions.add(entry["version"])
-    return sorted(versions)
+def package_locks(package_dirs: list[pathlib.Path]) -> tuple[list[pathlib.Path], list[str]]:
+    package_root = package_dirs[0]
+    for index, directory in enumerate(package_dirs):
+        names = LOCKFILE_NAMES if directory == package_root else ("package-lock.json",)
+        locks = [directory / name for name in names if (directory / name).is_file()]
+        if not locks:
+            continue
+        npm_lock = directory / "package-lock.json"
+        if npm_lock not in locks:
+            return locks, []
+        lock = load_json(npm_lock)
+        packages = lock.get("packages")
+        if directory != package_root and (
+            not isinstance(packages, dict) or relative_path(directory, package_root) not in packages
+        ):
+            continue
+        if isinstance(packages, dict):
+            for parent in package_dirs[:index + 1]:
+                key = relative_path(directory, parent / "node_modules/@elgato/streamdeck")
+                if key in packages:
+                    entry = packages[key]
+                    break
+            else:
+                return locks, []
+        else:
+            dependencies = lock.get("dependencies")
+            entry = dependencies.get("@elgato/streamdeck") if isinstance(dependencies, dict) else None
+        version = entry.get("version") if isinstance(entry, dict) else None
+        return locks, [version] if isinstance(version, str) else []
+    return [], []
 
 
 def declared_path(
@@ -211,20 +228,34 @@ def inspect_project(
     package_path = find_package(project, manifest_path)
     package = load_json(package_path) if package_path else {}
     package_root = package_path.parent if package_path else project
-    lockfiles = [package_root / name for name in LOCKFILE_NAMES if (package_root / name).is_file()]
-    locked_versions = sorted({version for path in lockfiles for version in locked_sdk_versions(path)})
-    installed_package = package_root / "node_modules" / "@elgato" / "streamdeck" / "package.json"
-    installed = load_json(installed_package) if installed_package.is_file() else {}
+    package_dirs = [directory for directory in (package_root, *package_root.parents) if directory.is_relative_to(project)]
+    lockfiles, locked_versions = package_locks(package_dirs)
+    sdk_paths = (directory / "node_modules/@elgato/streamdeck/package.json" for directory in package_dirs)
+    installed_package = next((path for path in sdk_paths if path.is_file()), None)
+    installed = load_json(installed_package) if installed_package else {}
+    installed_version = installed.get("version") if isinstance(installed.get("version"), str) else None
+    if locked_versions:
+        version_resolution = "LOCKFILE"
+    elif installed_version:
+        version_resolution = "INSTALLED_PACKAGE"
+    else:
+        version_resolution = "UNVERIFIED"
     findings: list[dict[str, Any]] = []
 
-    code_path, code_escaped = declared_path(project, bundle, manifest.get("CodePath"))
-    if code_path is None:
-        code_path = {"path": None, "exists": False}
-        findings.append({"code": "missing-code-path", "state": "CONFLICT", "subject": "manifest.CodePath"})
-    elif code_escaped:
-        findings.append({"code": "outside-bundle-path", "state": "CONFLICT", "subject": "manifest.CodePath"})
-    elif not code_path["exists"]:
-        findings.append({"code": "missing-code-file", "state": "CONFLICT", "subject": code_path["path"]})
+    code_paths = {}
+    platform_fields = {"mac": "CodePathMac", "windows": "CodePathWin"}
+    for field in ("CodePath", *platform_fields.values()):
+        if field != "CodePath" and field not in manifest:
+            continue
+        status, escaped = declared_path(project, bundle, manifest.get(field))
+        if status is None:
+            status = {"path": None, "exists": False}
+            findings.append({"code": "missing-code-path", "state": "CONFLICT", "subject": f"manifest.{field}"})
+        elif escaped:
+            findings.append({"code": "outside-bundle-path", "state": "CONFLICT", "subject": f"manifest.{field}"})
+        elif not status["exists"]:
+            findings.append({"code": "missing-code-file", "state": "CONFLICT", "subject": status["path"]})
+        code_paths[field] = status
 
     plugin_uuid = str(manifest.get("UUID", ""))
     root_pi = manifest.get("PropertyInspectorPath")
@@ -285,6 +316,10 @@ def inspect_project(
             }
         )
     os_values = []
+    node_major = nodejs.get("Version")
+    required_macos = NODE_MACOS_MINIMUM.get(str(node_major))
+    mac_entry = manifest.get("CodePathMac", manifest.get("CodePath"))
+    uses_mac_node = isinstance(mac_entry, str) and mac_entry.lower().endswith((".js", ".mjs", ".cjs"))
     for value in manifest.get("OS", []):
         if isinstance(value, dict):
             os_values.append(
@@ -293,9 +328,29 @@ def inspect_project(
                     "minimum_version": value.get("MinimumVersion"),
                 }
             )
+            if value.get("Platform") == "mac" and uses_mac_node and required_macos:
+                declared = value.get("MinimumVersion")
+                minimum = version_tuple(declared)
+                if minimum and minimum < version_tuple(required_macos):
+                    findings.append({
+                        "code": "node-macos-floor",
+                        "state": "CONFLICT",
+                        "subject": f"Node.js {node_major} on macOS",
+                        "declared_minimum": declared,
+                        "required_minimum": required_macos,
+                    })
     os_values.sort(key=lambda value: str(value.get("platform", "")))
     if not package_path:
         findings.append({"code": "missing-package", "state": "UNVERIFIED", "subject": "package.json"})
+    unsupported_lockfiles = [path for path in lockfiles if path.name != "package-lock.json"]
+    if unsupported_lockfiles and version_resolution == "UNVERIFIED":
+        findings.append(
+            {
+                "code": "unsupported-lockfile-sdk-resolution",
+                "state": "UNVERIFIED",
+                "subject": ", ".join(path.name for path in sorted(unsupported_lockfiles)),
+            }
+        )
 
     findings.sort(key=lambda item: (str(item.get("code", "")), str(item.get("subject", ""))))
     return {
@@ -306,7 +361,12 @@ def inspect_project(
             "sha256": sha256_file(manifest_path),
             "plugin_uuid": plugin_uuid,
             "plugin_version": str(manifest.get("Version", "")),
-            "code_path": code_path,
+            "code_path": code_paths["CodePath"],
+            "platform_code_paths": {
+                platform: code_paths[field]
+                for platform, field in platform_fields.items()
+                if field in code_paths
+            },
         },
         "package": {
             "path": relative_path(project, package_path) if package_path else None,
@@ -321,8 +381,9 @@ def inspect_project(
         "sdk": {
             "declared_range": dependency_range(package),
             "locked_versions": locked_versions,
-            "installed_version": installed.get("version") if isinstance(installed.get("version"), str) else None,
-            "installed_package_path": relative_path(project, installed_package) if installed_package.is_file() else None,
+            "installed_version": installed_version,
+            "installed_package_path": relative_path(project, installed_package) if installed_package else None,
+            "version_resolution": version_resolution,
         },
         "actions": actions,
         "compatibility": {

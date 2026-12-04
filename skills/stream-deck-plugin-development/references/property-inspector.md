@@ -17,8 +17,8 @@ For a distributable plugin, bundle `sdpi-components.js` locally beside/within th
 
 ```html
 <!doctype html>
-<html>
-<head lang="en">
+<html lang="en">
+<head>
     <meta charset="utf-8" />
     <script src="sdpi-components.js"></script>
 </head>
@@ -30,16 +30,19 @@ For a distributable plugin, bundle `sdpi-components.js` locally beside/within th
 </html>
 ```
 
-Do not load executable Property Inspector code from a mutable remote URL, including during prototyping. Bundle the exact reviewed library file locally so development and packaged behavior use the same dependency.
+The CLI scaffold may reference the sdpi-components CDN for prototyping. Before distribution, download the file linked from the SDK's UI guide, preserve its license header, record its version, and reference the local copy. Set the action's `PropertyInspectorPath` to the HTML path relative to the bundle. A plugin-level path supplies a fallback for actions without their own PI.
 
-Before packaging, verify that the PI's static resource graph closes inside the bundle:
+During development, check the PI's static dependencies in the build directory. For distribution, repeat this check on the [bundle extracted from the installer](cli-distribution.md#test-the-packaged-plugin).
 
 ```bash
-python3 <skill-root>/scripts/bundle_self_containment.py \
-  <plugin-uuid>.sdPlugin
+python3 "<skill-root>/scripts/bundle_self_containment.py" "<plugin-uuid>.sdPlugin"
 ```
 
+On Windows, use `py -3` in place of `python3`. If the inspector uses responsive previews through HTML `srcset` or CSS `image-set()`, open the packaged inspector at 1× and 2× display density. A working 1× preview can hide a missing 2× image. Check which file the inspector requested and whether the intended artwork appeared.
+
 The verifier follows manifest-declared PI HTML, load-bearing HTML resources, CSS imports and URLs, and static JavaScript module imports. It fails on remote executable/UI resources, missing files, unsafe or escaping paths, symlinks, and case mismatches. It intentionally does not reject runtime `fetch`, XHR, WebSocket, OAuth, or `openUrl` destinations. Treat this as static package evidence; it does not prove the PI loaded or behaved correctly in Stream Deck.
+
+If the inspector preloads an ES module, include its imports in the package. Test the packed inspector from a cold start and operate a control that depends on the module. Check for a missing chunk or image in developer tools if the pane opens but its controls stay empty. Also exercise assets that your code selects at runtime, such as a preview image chosen from a dropdown.
 
 ## Automatic settings persistence
 
@@ -95,7 +98,9 @@ Example:
 </sdpi-select>
 ```
 
-The PI requests the data using `sendToPlugin`; the plugin responds via `sendToPropertyInspector` using the documented payload structure. Use the official data-source helper docs instead of inventing a custom protocol when this pattern fits.
+When the component opens it sends `{event: "getDevices"}` as the `sendToPlugin` payload. In `onSendToPlugin`, identify that event and reply via `streamDeck.ui.sendToPropertyInspector({ event: "getDevices", items })`. Supply stable option values and display labels, e.g. `[{value: "studio-a", label: "Studio A"}]`. A refresh adds `isRefresh: true` to the request. For a slow lookup, check that the original action still owns the open PI before sending its response.
+
+On `sdpi-select`, add `label-setting="deviceName"` to preserve the name of a previously selected device. If the device disappears, the library can show its saved label as a disabled option. Handle the empty, failed and recovered lookups. Return an empty list on failure, show a short recovery instruction, and verify the key cannot silently activate a different device. Test reconnecting and refreshing with another placement configured to a different device. See the [data-source contract](https://sdpi-components.dev/docs/helpers/data-source) and [select attributes](https://sdpi-components.dev/docs/components/select).
 
 ## Stream Deck client
 
@@ -135,6 +140,16 @@ Property inspectors should:
 - avoid large paragraphs when space should be reserved for controls
 
 If one HTML file serves multiple actions, hide irrelevant UI by default and reveal only the necessary controls to avoid flicker.
+
+## Test the finished inspector
+
+Select the installed action in Stream Deck and inspect its settings against the desktop app's background. Check that each label stays beside its field, that labels and values are legible, and that keyboard focus is visible with both empty and populated controls. Browser-default text and input colors can blend into the host pane even when the inspector works in a standalone browser.
+
+For targets discovered in another app, save the app's stable identifier when available. Rename a selected target while the key is visible, remove it, and create a different target with the original name. Check the key and the open inspector. The missing selection should show the last observed name and keep the same identifier. Pressing the key should leave the replacement untouched. Rebind one placement and verify the other still shows the missing target.
+
+Open the shipped HTML at the width of the actual Stream Deck pane. In a narrow pane, check that long labels, values, error text, and buttons beside a field fit without horizontal scrolling. Tab through the controls and check each focused control's bounds against the visible pane. Change a value with the keyboard and inspect the focused control's accessible name, role and value. A visible `sdpi-item` label alone does not guarantee an accessible name. Check icon-only buttons, including refresh, and use a named button bound to the component's documented `.refresh()` when needed.
+
+If a reviewed component cannot provide the required keyboard interaction, keep the field layout and use a labeled native control for that field with `SDPIComponents.streamDeckClient`. Verify automatic persistence and visible focus in the packaged PI. Change the first of two placements, press both keys, close and reopen the inspector, and confirm the saved value and the key output still agree. Repeat with remote page requests blocked when the feature supports offline use.
 
 ## Debugging
 

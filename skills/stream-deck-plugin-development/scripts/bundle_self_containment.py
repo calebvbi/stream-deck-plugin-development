@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import posixpath
 import re
 import stat
 import sys
@@ -23,6 +24,8 @@ _READ_BITS = stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH
 _DRIVE_PATH = re.compile(r"^[A-Za-z]:[/\\]")
 _IDENTIFIER_START = re.compile(r"[A-Za-z_$]")
 _IDENTIFIER_PART = re.compile(r"[A-Za-z0-9_$]")
+_CSS_IMAGE_SET = re.compile(r"(?<![\w-])(?:-webkit-)?image-set\(", re.IGNORECASE)
+_CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?|(\r\n|[\r\n\f])|(.))", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -130,8 +133,26 @@ class _HTMLResources(HTMLParser):
             return
         if name == "iframe" and "srcdoc" in values:
             self._add("<srcdoc>", line, column, "inline-frame")
+        if name == "link":
+            relations = values.get("rel", "").lower().split()
+            if "stylesheet" in relations:
+                kind = "stylesheet"
+            elif "modulepreload" in relations:
+                kind = "script"
+            elif "preload" in relations:
+                destination = values.get("as", "").lower()
+                kind = {"style": "stylesheet", "script": "script"}.get(destination, "preload")
+                if destination == "image":
+                    for candidate in _srcset_urls(values.get("imagesrcset", "")):
+                        self._add(candidate, line, column, "image")
+            elif {"icon", "apple-touch-icon", "mask-icon", "manifest", "prefetch"}.intersection(relations):
+                kind = "linked-resource"
+            else:
+                return
+            if href := values.get("href"):
+                self._add(href, line, column, kind)
+            return
         attributes = {
-            "link": (("href", "stylesheet"),),
             "img": (("src", "image"), ("srcset", "srcset")),
             "source": (("src", "media"), ("srcset", "srcset")),
             "video": (("src", "media"), ("poster", "image")),
@@ -183,7 +204,7 @@ class _Inspector:
         self.inspected: set[pathlib.PurePosixPath] = set()
         self.findings: list[BundleFinding] = []
         self.pending: deque[_PendingResource] = deque()
-        self.scheduled: set[pathlib.PurePosixPath] = set()
+        self.scheduled: dict[pathlib.PurePosixPath, set[str | None]] = {}
         self.total_text_bytes = 0
         self.resource_limit_reported = False
 
@@ -312,9 +333,10 @@ class _Inspector:
         parser: str | None,
         reference: _Reference,
     ) -> None:
-        if relative in self.scheduled:
+        parsers = self.scheduled.get(relative)
+        if parsers is not None and (parser is None or parser in parsers):
             return
-        if len(self.scheduled) >= MAX_RESOURCES:
+        if parsers is None and len(self.scheduled) >= MAX_RESOURCES:
             if not self.resource_limit_reported:
                 self.resource_limit_reported = True
                 self._add(
@@ -326,7 +348,7 @@ class _Inspector:
                     _safe_reference(reference.reference, "RESOURCE_LIMIT_EXCEEDED"),
                 )
             return
-        self.scheduled.add(relative)
+        self.scheduled.setdefault(relative, set()).add(parser)
         self.pending.append(_PendingResource(relative, path, parser))
 
     def _read_text(self, resource: _PendingResource) -> str | None:
@@ -450,12 +472,13 @@ class _Inspector:
         if target.is_absolute():
             self._reference_finding("ABSOLUTE_PATH", reference)
             return None
-        if ".." in target.parts:
-            self._reference_finding("PATH_TRAVERSAL", reference)
-            return None
         if not target.parts or target.as_posix() in {"", "."}:
             return None
-        relative = reference.source.parent.joinpath(target)
+        joined = reference.source.parent / target
+        relative = pathlib.PurePosixPath(posixpath.normpath(joined.as_posix()))
+        if ".." in relative.parts:
+            self._reference_finding("PATH_TRAVERSAL", reference)
+            return None
         if reference.resource_kind == "property-inspector":
             self.entrypoints.add(relative)
         located = self._locate(relative, reference)
@@ -576,28 +599,32 @@ def _safe_reference(reference: str, code: str) -> str:
 
 def _srcset_urls(value: str) -> tuple[str, ...]:
     urls: list[str] = []
+    whitespace = " \t\n\f\r"
     index = 0
     length = len(value)
     while index < length:
-        while index < length and (value[index].isspace() or value[index] == ","):
+        while index < length and value[index] in whitespace + ",":
             index += 1
         if index >= length:
             break
-        if value[index] in {'"', "'"}:
-            url, index = _quoted(value, index)
-        else:
-            start = index
-            if value[index : index + 5].lower() == "data:":
-                while index < length and not value[index].isspace():
-                    index += 1
-            else:
-                while index < length and not value[index].isspace() and value[index] != ",":
-                    index += 1
-            url = value[start:index]
-        if url:
-            urls.append(url)
-        while index < length and value[index] != ",":
+        start = index
+        while index < length and value[index] not in whitespace:
             index += 1
+        token = value[start:index]
+        urls.append(token.rstrip(","))
+        if token.endswith(","):
+            continue
+        # Between candidates, only a comma outside descriptor parentheses is a separator.
+        in_parens = False
+        while index < length:
+            char = value[index]
+            index += 1
+            if char == "," and not in_parens:
+                break
+            if char == "(":
+                in_parens = True
+            elif char == ")":
+                in_parens = False
     return tuple(urls)
 
 
@@ -610,6 +637,8 @@ def _scan_css(
     references: list[_Reference] = []
     index = 0
     length = len(text)
+    image_set_depth = 0
+    supports_depth: int | None = None
     while index < length:
         if text.startswith("/*", index):
             end = text.find("*/", index + 2)
@@ -618,6 +647,39 @@ def _scan_css(
         if text[index] in {'"', "'"}:
             _, index = _quoted(text, index)
             continue
+        if supports_depth is not None:
+            char = text[index]
+            if char in "{;" and supports_depth == 0:
+                supports_depth = None
+            elif char == "(":
+                supports_depth += 1
+            elif char == ")" and supports_depth:
+                supports_depth -= 1
+            index += 2 if char == "\\" else 1
+            continue
+        if text[index:index + 9].lower() == "@supports" and _word_end(text, index + 9):
+            supports_depth = 0
+            index += 9
+            continue
+        image_set = _CSS_IMAGE_SET.match(text, index)
+        if image_set or (image_set_depth == 1 and text[index] == ","):
+            index = _skip_css_space(text, image_set.end() if image_set else index + 1)
+            image_set_depth = 1
+            if index < length and text[index] in {'"', "'"}:
+                start = index
+                value, index = _css_string(text, index)
+                if value:
+                    line, column = _position(text, start, base_line, base_column)
+                    references.append(_Reference(source, value, line, column, "css-url"))
+            continue
+        if image_set_depth:
+            if text[index] == "\\":
+                index += 2
+                continue
+            if text[index] == "(":
+                image_set_depth += 1
+            elif text[index] == ")":
+                image_set_depth -= 1
         if text[index : index + 7].lower() == "@import" and _word_end(text, index + 7):
             start = index
             index = _skip_css_space(text, index + 7)
@@ -645,7 +707,7 @@ def _css_import_value(text: str, index: int) -> tuple[str, int]:
         if opening < len(text) and text[opening] == "(":
             return _css_url_value(text, opening + 1)
     if index < len(text) and text[index] in {'"', "'"}:
-        return _quoted(text, index)
+        return _css_string(text, index)
     start = index
     while index < len(text) and not text[index].isspace() and text[index] != ";":
         index += 1
@@ -655,7 +717,7 @@ def _css_import_value(text: str, index: int) -> tuple[str, int]:
 def _css_url_value(text: str, index: int) -> tuple[str, int]:
     index = _skip_css_space(text, index)
     if index < len(text) and text[index] in {'"', "'"}:
-        value, index = _quoted(text, index)
+        value, index = _css_string(text, index)
         index = _skip_css_space(text, index)
     else:
         start = index
@@ -674,9 +736,25 @@ def _skip_css_space(text: str, index: int) -> int:
             continue
         if text.startswith("/*", index):
             end = text.find("*/", index + 2)
-            return len(text) if end < 0 else _skip_css_space(text, end + 2)
+            index = len(text) if end < 0 else end + 2
+            continue
         break
     return index
+
+
+def _css_string(text: str, index: int) -> tuple[str, int]:
+    value, end = _quoted(text, index)
+    raw = text[index + 1:end - 1]
+    if "\\" not in raw:
+        return value, end
+
+    def decode(match: re.Match[str]) -> str:
+        if match[1] is None:
+            return match[3] or ""
+        point = int(match[1], 16)
+        return chr(point) if 0 < point <= 0x10FFFF and not 0xD800 <= point <= 0xDFFF else "\uFFFD"
+
+    return _CSS_ESCAPE.sub(decode, raw), end
 
 
 def _scan_javascript(

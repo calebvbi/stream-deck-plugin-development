@@ -32,7 +32,15 @@ PUBLIC_ROOT_FILES = {
     "README.md",
     "SECURITY.md",
     "SUPPORT.md",
+    "docs/images/compatibility.webp",
+    "docs/images/cover.webp",
+    "docs/images/structure.webp",
+    "docs/images/use.webp",
     "scripts/validate_publication.py",
+    "tests/test_bundle_resources.py",
+    "tests/test_entrypoints.py",
+    "tests/test_project_helpers.py",
+    "tests/test_qa_identity.py",
 }
 FORBIDDEN_NAMES = {".DS_Store", "Thumbs.db", "__pycache__"}
 FORBIDDEN_SUFFIXES = {".pyc", ".pyo"}
@@ -66,11 +74,12 @@ FENCE = re.compile(r"^\s*~~~|^\s*\x60\x60\x60")
 
 
 def relative_files(root: pathlib.Path) -> list[pathlib.Path]:
-    return sorted(
+    files = (
         path
         for path in root.rglob("*")
         if path.is_file() and ".git" not in path.relative_to(root).parts
     )
+    return sorted(files, key=lambda path: path.parts)
 
 
 def tree_hash(root: pathlib.Path) -> str:
@@ -182,6 +191,19 @@ def validate_helper_guards(errors: list[str]) -> None:
                     errors.append(
                         f"bundle_self_containment.py misses {expected.lower()}"
                     )
+
+
+def validate_tests(errors: list[str]) -> None:
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode:
+        output = (result.stdout + result.stderr).strip()
+        errors.append(f"project helper tests failed:\n{output}")
 
 
 def validate() -> tuple[list[str], dict[str, object]]:
@@ -344,6 +366,7 @@ def validate() -> tuple[list[str], dict[str, object]]:
             errors.append(f"scripts/{script_name} --help failed: {result.stderr.strip()}")
 
     validate_helper_guards(errors)
+    validate_tests(errors)
 
     files = relative_files(SKILL)
     details: dict[str, object] = {

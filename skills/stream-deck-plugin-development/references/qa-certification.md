@@ -17,8 +17,9 @@ CI, and publication as separate evidence layers.
   repository requires specification approval for behavior changes, diagnose first and
   wait for that approval before implementing a fix.
 - Preserve unrelated work. Before the first input, lock the candidate SHA, manifest
-  hash, package hash, installed manifest/version, Stream Deck version, controlled-app
-  build, device, profile, target session, and relevant settings generation.
+  hash and UUID/version, package hash and payload, installed UUID/version and packaged
+  files, Stream Deck version, controlled-app build, device, profile, target session,
+  and relevant settings generation.
 - Never transfer evidence across a changed source, artifact, installed runtime, host
   app, device, profile, or relevant setting. Rebuild, reinstall, restart, and rerun the
   affected rows after a change.
@@ -34,8 +35,8 @@ CI, and publication as separate evidence layers.
 2. Complete the project-defined static, build, package, and CLI validation gates using
    the focused references in this skill. Record their identities; do not treat them as
    runtime proof.
-3. Generate a fresh matrix from the current manifest rather than copying a historical
-   action count. Omitting `--controller` inventories Keypad, Encoder, and Neo; repeat
+3. Install the exact candidate, then generate a fresh matrix from its source manifest.
+   Omitting `--controller` inventories Keypad, Encoder, and Neo; repeat
    `--controller` only when the approved scope intentionally targets a subset:
 
    ```bash
@@ -54,17 +55,53 @@ CI, and publication as separate evidence layers.
 
    Choose an output directory you control. Do not write evidence through a path supplied by an untrusted checkout.
 
+   Check that `candidate.installation_check` is `matched` before collecting release evidence.
+   The helper compares the source manifest with the packaged manifest, allowing the CLI’s
+   formatting and removal of `Nodejs.Debug`. It then checks the installed UUID and compares
+   every packaged file with its installed copy. Extra installed files fail the check, with
+   one allowance for runtime log files directly under `logs/` (`*.log`). If the check
+   reports an error, correct the installation and initialize a fresh matrix.
+
+   Pass the exact artifact that was installed. A locally packed artifact and a
+   Maker-processed download are different candidates. If a protected package cannot be
+   inspected, the matrix can still inventory actions and hold investigation evidence,
+   but it cannot certify release identity. Record separate manual DRM QA without
+   describing it as byte equivalence.
+
+   For release QA, point `--manifest` at the checkout and `--installed-manifest` at the
+   separate copy installed from the package. A development link back to the checkout
+   resolves to the same bundle and can only support an investigation. Custom installation
+   directories are supported. New matrices retain the installation path you supplied
+   so validation follows its current target. If an older matrix was created through
+   a directory link, initialize a fresh one. Record which process Stream Deck
+   loaded under the installed-runtime gate.
+
 4. Reconcile the generated controller/UUID inventory with current requirements. Add
    direction, configuration, or lifecycle cases when one action needs multiple proofs.
+   The default inventory includes hidden actions. Exercise a profile-only action from its bundled profile and a retained legacy action from an existing placement. Use `--visible-only` for a focused investigation. A release matrix must account for every declared action on its selected controllers, including hidden ones.
    Use `NOT_APPLICABLE` only with current source or requirement evidence.
-5. Snapshot the profile before temporary placement. Record its hash and occupied/free
-   positions; do not replace an occupied control without a user decision.
+   Strict release validation covers only the controllers recorded in
+   `candidate.controllers`; do not generalize that result to omitted surfaces. The
+   selected inventory must contain an action and at least one selected row must be a
+   causal `PASS`. An empty selection or an all-`NOT_APPLICABLE` matrix can support an
+   investigation record but cannot certify a tested release.
+5. Snapshot the profile before temporary placement. Record its hash, active page,
+   and occupied controls. If you cannot create a test profile in the editor, import a
+   dedicated test profile for the same device layout. Confirm its name and active
+   page before the first press. Restore the original profile, page, and Virtual
+   Stream Deck visibility afterward. Preserve occupied controls.
 
 ## 2. Establish the runtime under test
 
-1. Install the exact candidate package, restart Stream Deck and the plugin, then capture
-   installed version/hash plus fresh process and log identity. A local package is not
-   installed-runtime evidence until this is observed.
+1. Restart the installed candidate and capture its UUID, version, packaged-file
+   identity, and fresh process or log evidence. Restart the Stream Deck app itself
+   when the test calls for a host restart. If a plugin restart is unavailable, you
+   can still press a configured action and record its effect on the target and the
+   displayed feedback. Leave restart recovery and its timestamp open until observed.
+   Set `candidate.runtime_restart_timestamp` to the timezone-qualified ISO 8601 time of
+   that restart. Strict release validation also requires the full Git commit captured at
+   initialization; when the source manifest is still in a Git checkout, the helper binds
+   it to that checkout's current `HEAD`.
 2. Open the real app or service controlled by the plugin and select one disposable,
    exact target session or object. Record its identity.
 3. Use a simulated deck when it can provide causal Keypad coverage. Keep Encoder,
@@ -84,6 +121,9 @@ CI, and publication as separate evidence layers.
    input; for a passive Neo surface it can be a lifecycle or upstream state-change
    event. Capture timestamp, trigger event, plugin outcome or reconciliation, target
    state after, surface state after, and evidence artifact paths.
+   Set each successful row's `trigger_timestamp` to a timezone-qualified ISO 8601 time.
+   For a mutating action, record the target before and after the trigger. Use the JSON
+   boolean `true` for `expected_no_target_mutation` only when the action is read-only.
 4. Write the row to `matrix.json` immediately; do not batch unrecorded results in chat
    memory.
 5. Restore row-local state before the next case when it requires a clean baseline.
@@ -122,20 +162,60 @@ transport or renderer consumers, and the full required release gate.
 
    ```bash
    python3 <skill-root>/scripts/qa_matrix.py validate \
-     --matrix <repo>/artifacts/qa-<sha>/matrix.json \
+     --matrix <trusted-output>/qa-<sha>/matrix.json \
      --manifest <repo>/<plugin-uuid>.sdPlugin/manifest.json \
      --require-complete
    ```
 
-   Add `--require-release` only when every separately required release gate has a final
-   evidence-backed state. It rejects `APP_BLOCKED` rows and `NOT_RUN`, `FAIL`, or
-   `BLOCKED` release gates.
+   `--require-complete` closes an investigation matrix and preserves offline validation
+   of archived evidence. Add `--require-release` only when every separately required
+   release gate has a final evidence-backed state and the original source manifest,
+   package, and installed files remain available at their locked paths. Release
+   validation rehashes those inputs, verifies source-to-package manifest semantics and
+   package-to-install bytes, and refuses uninspectable artifacts. It also rejects
+   `APP_BLOCKED` rows and `NOT_RUN`, `FAIL`, or `BLOCKED` release gates.
+
+   Both `package` and `installed_runtime` require `PASS` for release. If the
+   installer passed validation but you could only run a host simulator, keep the
+   installed-runtime gate open. Record any evidence-backed exclusions, such as
+   physical hardware outside the approved scope, on their own gates.
+
+   Strict release validation requires at least one readable, non-empty local file in
+   `rows[].evidence.artifacts` for every `PASS` row and in
+   `release_gates.<gate>.artifacts` for every closed gate. Relative artifact paths resolve
+   from the matrix file's directory, not the shell's working directory. Capture CI and
+   manual provenance locally when applicable: for example, export a CI receipt with the
+   run URL/ID/result, or save a manual-device observation with device, operator, time, and
+   outcome. A URL by itself is not a local artifact.
+
+   Artifact accessibility is a traceability check, not authentication of its contents or
+   proof that a human, device, app, or CI system produced the claimed result. The helper
+   does not certify personal review or replace owner review of the evidence. A minimal
+   release entry looks like:
+
+   ```json
+   {
+     "candidate": {"runtime_restart_timestamp": "2026-12-03T19:15:00Z"},
+     "release_gates": {
+       "installed_runtime": {
+         "state": "PASS",
+         "evidence": "Fresh process and log identity captured after restart",
+         "artifacts": ["evidence/installed-runtime.txt"],
+         "owner": ""
+       }
+     },
+     "rows": [{
+       "trigger_timestamp": "2026-12-03T19:16:00Z",
+       "evidence": {"artifacts": ["evidence/key-press-001.png"]}
+     }]
+   }
+   ```
 3. Render the self-contained evidence report:
 
    ```bash
    python3 <skill-root>/scripts/qa_matrix.py render \
-     --matrix <repo>/artifacts/qa-<sha>/matrix.json \
-     --output <repo>/artifacts/stream-deck-plugin-qa-<sha>.html
+     --matrix <trusted-output>/qa-<sha>/matrix.json \
+     --output <trusted-output>/qa-<sha>/report.html
    ```
 
 4. Lead with counts by verdict, the open blocker, locked identities, and the next

@@ -16,8 +16,8 @@ When sources conflict, use this order and report unresolved conflicts:
 
 1. Approved project requirements and repository instructions define intended behavior.
 2. The manifest, package lock, and existing implementation define the compatibility contract.
-3. Installed `@elgato/streamdeck` types define the API available to the checkout.
-4. Current official schemas, documentation, and changelog define the platform contract and feature minimums.
+3. Follow the project's `AGENTS.md` to the installed SDK and CLI guides. Each package has its own version and entry point. For a missing guide, an older plugin, or a CLI that disagrees with its documentation, use the version lookup in `references/official-sources.md`.
+4. Check the live manifest and layout schemas, runtime table, and migration guide for a proposed compatibility change.
 5. This skill's references provide workflow guidance and maintained summaries.
 
 Use current Node.js SDK APIs. Do not copy legacy SDK examples into a current plugin.
@@ -28,7 +28,9 @@ checks manually and report that the helper was not run.
 
 ## Choose a workflow
 
-- For a new plugin, read `references/getting-started.md`, `references/manifest.md`, and `references/cli-distribution.md`. Decide the controller surfaces, settings, external integration, compatibility floor, destination, distribution intent, and permanent plugin UUID before scaffolding.
+- For a new plugin, read `references/getting-started.md`, `references/manifest.md`, and `references/cli-distribution.md`. Define what the maker should see or control on the first use, what confirms success, and how a user recovers from an unavailable target. Choose the controller, settings, integration, compatibility floor, destination, distribution intent, and permanent plugin UUID before scaffolding.
+- For interaction or visual design, read `references/plugin-guidelines.md` for artwork roles, Elgato's icon catalog and sizes. Use `references/property-inspector.md` to choose configuration controls. Before calling the design finished, view the populated action list, the key or feedback layout at its intended size, and the inspector with real settings. Exercise the main interaction and a failure or empty state where applicable.
+- For a new action in an existing plugin, follow **Add an action** in `references/actions-events.md`. Exercise the new action after rebuilding.
 - For implementation work, inspect `package.json`, the manifest, the package lock, and installed SDK types. When a manifest exists, run `scripts/inspect_project.py` to derive a fresh project snapshot. Read only the references routed for the feature, then use the repository's existing build and test commands.
 - For troubleshooting, reproduce the failure at the lowest available evidence layer. Run `scripts/inspect_project.py`, then read `references/troubleshooting.md` and the reference for the failing feature before changing source.
 - For release or causal QA, read `references/qa-certification.md`. Lock the candidate identity before runtime testing, run the bundled Property Inspector closure verifier when a PI exists, and keep each evidence layer separate.
@@ -45,12 +47,12 @@ Register every action and global event handler before `streamDeck.connect()`. Tr
 | Manifest fields, UUIDs, compatibility, paths | `references/manifest.md` |
 | Action registration and shared lifecycle/events | `references/actions-events.md` |
 | Key behavior, states, images, temporary feedback | `references/keys.md` |
-| Dials, touch strip, layouts, feedback, dial events | `references/dials-layouts.md` |
+| Dials, touch strip, Neo Infobar layouts and feedback | `references/dials-layouts.md` |
 | Animation, frame scheduling, lifecycle quiescence | `references/animation-runtime.md` |
-| Action and global settings, including security | `references/settings.md` |
+| SDK 3 migration, settings events and credential storage | `references/settings.md` |
 | Property Inspectors and sdpi-components | `references/property-inspector.md` |
 | Device types, device events, profiles | `references/devices-profiles.md` |
-| Embedded resources, system, deep links, app monitoring, logging, localization | `references/platform-services.md` |
+| Controlling another app, keeping keys in sync, reconnecting, app monitoring, deep links, embedded resources, file exports, logging, localization | `references/platform-services.md` |
 | CLI, validation, packaging, DRM, distribution | `references/cli-distribution.md` |
 | Marketplace UX, images, and Property Inspector requirements | `references/plugin-guidelines.md` |
 | Runtime, build, Property Inspector, and layout failures | `references/troubleshooting.md` |
@@ -65,7 +67,7 @@ Register every action and global event handler before `streamDeck.connect()`. Tr
 - Keep plugin and action UUIDs stable after publication. Keep manifest action UUIDs synchronized with `@action({ UUID })` implementations.
 - Treat `Keypad`, `Encoder`, and `Neo` as distinct controller surfaces. Match every declared controller to its supported input and feedback contract.
 - Store per-instance configuration in action settings and plugin-wide configuration in global settings. Keep developer and service secrets out of distributed plugins.
-- Keep programmatic rendering at or below 10 updates per second. For periodic visuals, use one owner per `action.id`, bounded work, deduplication, backpressure, lifecycle cancellation, and idle quiescence. Read `references/animation-runtime.md` before implementing animation.
+- Follow the Marketplace recommendation of at most 10 programmatic key or touch-strip updates per second. For periodic visuals, use one owner per `action.id`, bounded work, deduplication, backpressure, lifecycle cancellation, and idle quiescence. Read `references/animation-runtime.md` before implementing animation.
 - Edit source and rebuild generated files under `*.sdPlugin/bin/`. Do not hand-edit compiled output.
 - Distributed Property Inspector resources must close inside the plugin bundle. Reject remote executable/UI assets, missing local dependencies, unsafe paths, and symlinks; do not confuse runtime API calls with static dependencies.
 - Keep source and unit tests, package validation, installed runtime, simulated input, physical hardware, platform, CI, and publication evidence separate. Identity changes invalidate downstream evidence.
@@ -74,9 +76,9 @@ Register every action and global event handler before `streamDeck.connect()`. Tr
 
 1. Record the inspected manifest, package, SDK version, and applicable repository instructions.
 2. Build or type-check with the repository's one-shot command. Run defined lint and tests when relevant.
-3. For a plugin with a Property Inspector, run `python3 <skill-root>/scripts/bundle_self_containment.py <plugin-uuid>.sdPlugin`, then run `streamdeck validate <plugin-uuid>.sdPlugin` when the CLI is available.
+3. For a plugin with a Property Inspector, bundle its static dependencies locally. Run `streamdeck validate <plugin-uuid>.sdPlugin` when the CLI is available. Before distribution, [test the packaged plugin](references/cli-distribution.md#test-the-packaged-plugin), including inspector resources and actions that load files on first use.
 4. Confirm manifest and implementation UUIDs, settings paths, declared controllers, and generated output match.
 5. For compatibility work, test the packaged plugin on the declared minimum host. An unchanged manifest is not compatibility proof.
-6. For runtime behavior, verify in Stream Deck or state the exact remaining runtime and device checks.
+6. For runtime work, install the packed candidate. On a first install, start on an empty key or controller. For an upgrade, start with configured placements from the previous package. Trigger the main action and check both its feedback at actual size and the promised result, such as a changed setting or the target app opening. Test a second placement if state can be shared, recovery from a likely interruption, and a plugin restart if state should persist. Record any remaining host or device checks.
 7. For release certification or app-controlling actions, run the QA workflow and report every verdict and evidence layer separately.
-8. Use the matching completion contract in `references/project-inspection.md`; omit fields that do not apply instead of filling them with assumptions.
+8. Hand the maker the installer or requested source, the shortest setup path, the expected first result, and how to recover from the tested failure. Use the matching completion contract in `references/project-inspection.md` for the evidence.

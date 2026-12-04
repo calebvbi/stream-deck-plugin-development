@@ -1,6 +1,6 @@
 # Getting Started and Project Structure
 
-Verified against current Elgato documentation on 2026-08-26.
+Reviewed with SDK 3.0.7 and CLI 1.10.6 on 2026-12-03.
 
 ## Current development prerequisites
 
@@ -8,11 +8,13 @@ For new plugin development, Elgato currently documents:
 
 - Node.js 24 or higher.
 - Stream Deck 7.1 or higher.
-- A Stream Deck device (Stream Deck Mobile can be used if physical hardware is unavailable).
+- A Stream Deck device. Stream Deck Mobile is Elgato’s documented alternative. For a key-only workflow, a configured Virtual Stream Deck can also exercise key presses in the desktop app.
 - A terminal and editor.
 - Stream Deck CLI (`@elgato/cli`).
 
 Recommended Node setup uses a version manager such as `nvm` or `nvm-windows`.
+
+The Node installation in your terminal runs the build tools. Stream Deck 7.1 or later downloads and updates the runtime major requested by the plugin's `Nodejs.Version`. Account for that first download when testing a clean or offline machine. Review the scaffold's OS minimums against your runtime before shipping. [Plugin environment](https://docs.elgato.com/streamdeck/sdk/introduction/plugin-environment/) · [Manifest OS requirements](manifest.md#minimal-current-generation-shape)
 
 ```bash
 nvm install 24
@@ -29,6 +31,9 @@ npm view @elgato/cli version
 
 If installation or an update is required, record the resolved version and obtain
 authorization before running `npm install -g @elgato/cli@<resolved-version>`.
+To use the reviewed CLI without changing a global install, run
+`npm exec --yes --package=@elgato/cli@1.10.6 -- streamdeck create` in the chosen
+parent directory. This starts the same interactive wizard described below.
 
 ## Decide before scaffolding
 
@@ -56,10 +61,11 @@ these side effects before running it in an agent workflow.
 
 ```text
 .
+├── AGENTS.md
 ├── <plugin-uuid>.sdPlugin/
 │   ├── bin/
 │   ├── imgs/
-│   ├── logs/
+│   ├── logs/                  # Runtime logs; may be absent after scaffolding
 │   ├── ui/
 │   └── manifest.json
 ├── src/
@@ -69,6 +75,10 @@ these side effects before running it in an agent workflow.
 ├── rollup.config.mjs
 └── tsconfig.json
 ```
+
+After the wizard installs dependencies, open the generated `AGENTS.md` and follow both local links. In the CLI 1.10.6 template, the SDK is a dependency and the CLI is a development dependency. The SDK getting-started guide links to **Your First Changes** for the counter tutorial. If either documentation link is missing, use the version lookup in `official-sources.md`.
+
+Place the counter on an empty key and press it twice. Expect 0 → 1 → 2. On a Virtual Stream Deck, select the device in the editor, show its floating keypad, and click the key **on the floating keypad**. Clicking a key in the editor opens its Property Inspector. If the key shows a warning, follow the startup checks in `troubleshooting.md` before replacing the counter with your own action.
 
 Important distinction:
 
@@ -86,7 +96,7 @@ npm run build
 npm run watch
 ```
 
-The standard `watch` script watches source/manifest changes and restarts the plugin after rebuilding. Use it for interactive development.
+The standard `watch` script rebuilds on changes and requests a plugin restart. If the build succeeds but the key still runs the old code, check the linked plugin path and [developer mode](cli-distribution.md).
 
 For agent validation, prefer the one-shot build unless a long-running watcher is explicitly useful.
 
@@ -97,7 +107,7 @@ A Stream Deck plugin has two JavaScript environments:
 - Application layer: Node.js plugin backend.
 - Property inspector: Chromium-based HTML frontend inside Stream Deck.
 
-Current Stream Deck 7.1+ supports Node.js 20 and 24 runtimes, while current plugin-development guidance uses Node.js 24+.
+Stream Deck 7.1+ supports Node.js 20, 24 and 26 for the plugin backend. The scaffold selects 24. Use the manifest to identify the plugin runtime and `node -v` to check the developer toolchain.
 
 Do not assume Node/browser APIs are interchangeable between the backend and property inspector.
 
